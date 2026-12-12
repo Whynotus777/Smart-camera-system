@@ -56,17 +56,21 @@ def probe(url: str, seconds: float, tcp: bool = True) -> dict:
                 break
         wall = time.monotonic() - t0
         audio = [f"{a.codec_context.name} {a.codec_context.sample_rate} Hz" for a in c.streams.audio]
+        # PyAV >= 18 refuses stream/codec reads once the container closes, so snapshot them here.
+        stream = {
+            "codec": CODEC.get(cc.name, cc.name),
+            "profile": cc.profile,
+            "width": cc.width,
+            "height": cc.height,
+            "pix_fmt": cc.pix_fmt,
+            "fps_nominal": float(v.average_rate) if v.average_rate else None,
+        }
     gops = [b - a for a, b in zip(keys, keys[1:], strict=False)]
     reordered = sum(1 for a, b in zip(pts, pts[1:], strict=False) if b < a)
     span = (max(pts) - min(pts)) if len(pts) > 1 else 0.0
     fps_measured = (len(pts) - 1) / span if span > 0 else None
     return {
-        "codec": CODEC.get(cc.name, cc.name),
-        "profile": cc.profile,
-        "width": cc.width,
-        "height": cc.height,
-        "pix_fmt": cc.pix_fmt,
-        "fps_nominal": float(v.average_rate) if v.average_rate else None,
+        **stream,
         "fps_measured": round(fps_measured, 3) if fps_measured else None,
         "bitrate_kbps_measured": round(nbytes * 8 / 1000 / span) if span > 0 else None,
         "gop_frames": statistics.median(gops) if gops else None,
