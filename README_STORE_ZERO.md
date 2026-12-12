@@ -125,7 +125,9 @@ No code changes. If a store needs one, the change belongs in the config schema s
 
 ## 5. Tests
 
-`pip install -e ".[dev]"` plus ffmpeg, then `pytest -m "not gpu and not data and not slow"` (what CI runs).
+`uv sync --frozen --extra dev --extra perception` (exact versions from `uv.lock`) plus ffmpeg, then
+`uv run pytest -m "not gpu and not data and not slow"` (what CI runs). After changing dependencies, run `uv lock`
+and commit `uv.lock`.
 `tests/site/` covers config rules, the interaction state machine, the live service end to end with fake
 detector/pose through the real tracker and gate, the event log, real ffmpeg recording (audio input -> video-only
 segments), keyframe-exact clip cuts and manifest, blur, retention and eviction, discovery parsing and stream

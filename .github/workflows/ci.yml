@@ -9,13 +9,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.11"}
+      - uses: astral-sh/setup-uv@v5  # Python 3.11 comes from .python-version
       - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg  # recorder and clip tests cut real video
-      - run: pip install -e ".[dev]"
-      - run: ruff check src tests
-      - run: mypy src/scs/contracts.py src/scs/bus.py src/scs/geometry.py src/scs/*/base.py src/scs/site
-      - run: pytest -m "not gpu and not data and not slow"
+      - run: uv sync --frozen --extra dev --extra perception  # exact versions from uv.lock
+      - run: uv run --frozen ruff check src tests
+      - run: uv run --frozen mypy src/scs/contracts.py src/scs/bus.py src/scs/geometry.py src/scs/*/base.py src/scs/site
+      - run: uv run --frozen pytest -m "not gpu and not data and not slow"
       - name: secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
