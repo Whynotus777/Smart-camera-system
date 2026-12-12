@@ -5,8 +5,9 @@ Clips are cut by stream copy from the concatenated overlapping segments, startin
 segment's last keyframe at or before t0 (ffmpeg's own copy-mode seek snaps inconsistently), so the
 pre-roll is always complete and the clip's true start is known. A manifest line carries everything a labeler
 needs to name the SKU without the event DB: store, camera, zone, aisle, planogram, the planogram's candidate
-SKUs, anonymous track id and event offsets into the clip. Readers dedupe by clip_id, so a crash between
-writing the line and marking the job done only causes a harmless duplicate."""
+SKUs, anonymous track id, event offsets into the clip and the model's auto label (labeling.py). Readers
+dedupe by clip_id, so a crash between writing the line and marking the job done only causes a harmless
+duplicate."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from scs.contracts import Event
 from scs.site.blur import FaceBlurrer, blur_video, video_stream
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
+from scs.site.labeling import auto_label, enqueue
 from scs.site.recorder import Segment, segments_between
 
 MANIFEST_SCHEMA = "scs.site.manifest/2"  # /2 adds sku_candidates
@@ -82,7 +84,6 @@ def manifest_record(cfg: StoreConfig, e: Event, clip: Path, t0: float, t1: float
         "hands": e.data.get("hands", []), "confidence": e.confidence, "t_event": e.ts, "t_end": t_end,
         "clip": str(clip.relative_to(cfg.store_dir)), "clip_t0": t0, "clip_t1": t1,
         "event_offset_s": round(e.ts - t0, 3), "end_offset_s": round(t_end - t0, 3), "face_blurred": blurred,
-        "label": {"action": None, "sku": None, "labeler": None},  # filled in by the labeling tool
     }
 
 
@@ -119,7 +120,10 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
             t0, t1 = cut_clip(segs, job.t0, job.t1, out)
             if blur:
                 blur_video(out, out, blurrer())
-            append_manifest(manifest_path(cfg.store_dir, e.ts), manifest_record(cfg, e, out, t0, t1, blur))
+            rec, reason = auto_label(cfg, manifest_record(cfg, e, out, t0, t1, blur))
+            if reason:
+                enqueue(cfg.store_dir, rec, reason)  # queued first: a retry re-queues, never drops
+            append_manifest(manifest_path(cfg.store_dir, e.ts), rec)
             log.clip_done(job.event_id, out)
             done += 1
         except Exception as ex:  # noqa: BLE001 (one bad clip must not stop the queue)

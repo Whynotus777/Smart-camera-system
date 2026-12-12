@@ -35,6 +35,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `live.py` | Ingest batches -> detect (throttled to `detect_fps`) -> track -> gate -> pose -> events |
 | `interaction.py` | Hand point = wrist extended along the forearm; enter/exit hysteresis -> `pickup_candidate` events; zone dwell |
 | `eventlog.py` | SQLite events + clip-job queue (idempotent inserts, retries) |
+| `labeling.py` | Auto-label every clip, route uncertain/safety/audit clips to the review queue, Label Studio round trip |
 | `clips.py` | Keyframe-exact stream-copy clip cuts and the labeling manifest |
 | `blur.py` | Detection-only face pixelation (OpenCV Haar), boxes held across missed frames |
 | `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
@@ -49,14 +50,24 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 segments/cam01/cam01_20261213T150000Z.ts   continuous footage, 60 s each, UTC start in the name (72 h)
 clips/20261213/cam01_<event_id>.mp4        one per pickup candidate, pre/post roll 4 s (30 d)
 manifests/2026-12-13.jsonl                 one line per clip, schema scs.site.manifest/2 (30 d)
+review/queue.jsonl                         clips a human must label: uncertain, safety, audit sample
 db/events.sqlite                           events + clip jobs (90 d)
 state/live.json                            live snapshot every 5 s (status page reads it)
 ```
 
 A manifest line is self-contained: store, camera, role, zone id/type, aisle, planogram, `sku_candidates` (the
 SKUs the store's `planograms:` map lists for that planogram id; empty until the sheet is loaded), anonymous track id,
-hands, confidence, event time, clip path, clip start/end, event offset into the clip, `face_blurred`, and an
-empty `label: {action, sku, labeler}` for the labeling tool. Readers dedupe by `clip_id`.
+hands, confidence, event time, clip path, clip start/end, event offset into the clip, `face_blurred`, and
+`label: {action, sku, labeler, source, confidence, status}`. Readers dedupe by `clip_id` (the last line wins).
+
+**Labeling is automatic by default** (`labeling.py`). The model labels every clip (`source: auto`), and labels at
+or above `labeling.auto_accept_min_conf` (default 0.8) go straight into training data (`status: accepted`).
+Humans see only clips in `review/queue.jsonl`: *uncertain* (below the threshold) and *safety* (event type or
+kind in `labeling.human_review_types`, always reviewed, default and minimum `conceal_candidate`, `safety_concern`)
+wait as `pending_review`; an *audit* sample (`labeling.audit_sample_rate`, default 2 %, stable per clip) of
+accepted clips is queued too but never held back. `label-export CONFIG --out tasks.json` writes only queued, still
+auto-labeled clips as Label Studio tasks prefilled with the model's label (plus `tasks.xml`, the labeling config);
+`label-import CONFIG export.json` appends the human labels (`source: human`, or `audit` for spot checks).
 
 ## 2. GPU budget (12 x 4K15 H.265 cameras, 11 with pose)
 
@@ -154,8 +165,12 @@ Each ticket is independent, sized for one agent, with the done-check stated.
 5. **Face blur recall.** Haar misses small, angled and overhead faces. Measure recall on 200 exported frames;
    if < 0.95, swap the detector inside `blur.py` for a stronger detection-only model (no embeddings, no
    identification). Done: recall number, blur still detection-only.
-6. **Labeling export.** Convert `manifests/*.jsonl` into Label Studio tasks (video + event offset + planogram
-   SKU list for the zone) and read labels back into `label`. Done: round trip on 20 clips.
+6. **Auto-labeling with human review by exception.** The model labels every clip and confident labels go
+   straight into training data. Only uncertain clips (below `labeling.auto_accept_min_conf`), safety clips
+   (`labeling.human_review_types`, always, at any confidence) and a non-blocking audit sample
+   (`labeling.audit_sample_rate`) go to the review queue; only the queue is exported to Label Studio, and human
+   labels merge back over the auto labels with `source` auto/human/audit. Done: `labeling.py`, `label-export` /
+   `label-import`; tests cover threshold routing, safety always to humans, audit sampling, round trip on 20 clips.
 7. **Planogram -> SKU candidates.** Map `planogram` ids to the store's SKU list so each manifest line carries
    the candidate SKUs for its shelf. Done: field present, schema bumped to `scs.site.manifest/2`.
 8. **Upload to central storage.** Push clips + manifests (never raw segments) to the training bucket with

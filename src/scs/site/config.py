@@ -100,6 +100,19 @@ class Inference(_Cfg):
     people_per_camera: float = Field(default=3, ge=0)  # planning figure for the GPU budget only
 
 
+class Labeling(_Cfg):
+    auto_accept_min_conf: float = Field(default=0.8, gt=0, le=1)  # model labels below this go to a human
+    human_review_types: list[str] = Field(  # event types or kinds a human always reviews, at any confidence
+        default_factory=lambda: ["conceal_candidate", "safety_concern"])
+    audit_sample_rate: float = Field(default=0.02, ge=0, le=0.5)  # share of auto-accepted clips spot-checked
+
+    @model_validator(mode="after")
+    def _safety_always_reviewed(self) -> Labeling:
+        if missing := {"conceal_candidate", "safety_concern"} - set(self.human_review_types):
+            raise ValueError(f"human_review_types must keep {sorted(missing)}")
+        return self
+
+
 class Dashboard(_Cfg):
     host: str = "127.0.0.1"  # local only; reach it over SSH, or bind 0.0.0.0 on a closed VLAN
     port: int = Field(default=8780, ge=1, le=65535)
@@ -116,6 +129,7 @@ class StoreConfig(SiteConfig):
     interaction: Interaction = Interaction()
     inference: Inference = Inference()
     dashboard: Dashboard = Dashboard()
+    labeling: Labeling = Labeling()
     planograms: dict[str, list[str]] = Field(default_factory=dict)  # planogram id -> SKUs on that shelf face
 
     @model_validator(mode="after")

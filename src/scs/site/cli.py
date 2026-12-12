@@ -8,6 +8,8 @@ binary serves every store and every role and only the config path changes.
     budget CONFIG [--gpu rtx4070]    GPU / VRAM / disk estimate for this camera plan
     run {record,live,clips,retention,status} CONFIG
     sweep CONFIG                     one retention pass now
+    label-export CONFIG --out FILE   review-queue clips as Label Studio tasks (+ FILE.xml labeling config)
+    label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
 
 Each `run` role is its own process (Docker service or systemd unit) so a crash in one never
 stops recording. SIGTERM/SIGINT set a stop event; every role exits cleanly from it.
@@ -85,6 +87,36 @@ def cmd_sweep(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_label_export(a: argparse.Namespace) -> int:
+    import json
+
+    from scs.site.clips import read_manifest
+    from scs.site.labeling import LABEL_CONFIG, export_tasks
+
+    cfg = StoreConfig.load(a.config)
+    tasks = export_tasks(cfg.store_dir, read_manifest(cfg.store_dir.glob("manifests/*.jsonl")), a.clip_base)
+    out = Path(a.out)
+    out.write_text(json.dumps(tasks, indent=1))
+    out.with_suffix(".xml").write_text(LABEL_CONFIG)
+    print(f"{len(tasks)} task(s) -> {out}")
+    return 0
+
+
+def cmd_label_import(a: argparse.Namespace) -> int:
+    import json
+
+    from scs.site.clips import append_manifest, manifest_path, read_manifest
+    from scs.site.labeling import human_labels, merge
+
+    cfg = StoreConfig.load(a.config)
+    merged = merge(read_manifest(cfg.store_dir.glob("manifests/*.jsonl")),
+                   human_labels(json.loads(Path(a.export).read_text())))
+    for r in merged:
+        append_manifest(manifest_path(cfg.store_dir, r["t_event"]), r)
+    print(f"merged {len(merged)} human label(s)")
+    return 0
+
+
 def cmd_run(a: argparse.Namespace) -> int:
     import importlib
 
@@ -116,6 +148,15 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--cidr", help="also scan this subnet for an open RTSP port, e.g. 10.20.0.0/24")
     d.add_argument("--timeout", type=float, default=3.0)
     d.set_defaults(fn=cmd_discover)
+    le = sub.add_parser("label-export")
+    le.add_argument("config")
+    le.add_argument("--out", required=True)
+    le.add_argument("--clip-base", default="/data/local-files/?d=", help="clip URL prefix in Label Studio")
+    le.set_defaults(fn=cmd_label_export)
+    li = sub.add_parser("label-import")
+    li.add_argument("config")
+    li.add_argument("export")
+    li.set_defaults(fn=cmd_label_import)
     r = sub.add_parser("run")
     r.add_argument("role", choices=list(ROLES))
     r.add_argument("config")

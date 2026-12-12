@@ -45,7 +45,8 @@ def test_clip_is_cut_and_manifested(cfg: StoreConfig):
     assert rec["sku_candidates"] == ["sku-cola-12oz", "sku-chips-bbq"]
     assert rec["clip_t0"] == t0 + 2.0 and rec["clip_t1"] == t0 + 5.5
     assert rec["event_offset_s"] == pytest.approx(1.5)
-    assert rec["label"] == {"action": None, "sku": None, "labeler": None}
+    assert rec["label"] == {"action": "pickup", "sku": None, "labeler": "auto:event-v1", "source": "auto",
+                            "confidence": 0.8, "status": "accepted"}  # 0.8 meets the default threshold
     assert log.clip_counts() == {"done": 1} and process_due(cfg, log, time.time()) == 0
 
 
