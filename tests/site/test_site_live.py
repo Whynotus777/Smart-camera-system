@@ -1,0 +1,91 @@
+"""Live service wiring on CPU: fake detector + fake pose backend through the real tracker, gate, smoother
+and events."""
+
+from __future__ import annotations
+
+import numpy as np
+from site_helpers import H, W, ref
+
+from scs.contracts import Detection, EventType, FrameRef, Pose, Track
+from scs.site.config import StoreConfig
+from scs.site.eventlog import EventLog
+from scs.site.live import LiveService, load_object, tracker_factory
+
+BOX = (0.25 * W, 0.2 * H, 0.45 * W, 0.95 * H)  # a shopper standing at shelf s1
+
+
+class FakeDetector:
+    model_id = "fake-det"
+
+    def detect(self, batch: list) -> list[list[Detection]]:
+        return [[Detection(frame=r, bbox=BOX, score=0.95)] for r, _ in batch]
+
+
+class FakeEstimator:
+    """Wrist inside the shelf polygon while 1.0 <= ts < 2.0, outside otherwise. Records what it was asked."""
+
+    def __init__(self) -> None:
+        self.calls: list[int] = []
+
+    def estimate_many(self, jobs: list[tuple[FrameRef, object, list[Track]]]) -> list[list[Pose]]:
+        self.calls.append(len(jobs))
+        out = []
+        for r, _, tracks in jobs:
+            x = 0.30 * W if 1.0 <= r.ts < 2.0 else 0.60 * W
+            kps = [(0.6 * W, 0.4 * H, 0.9)] * 17  # body (incl. left arm) away from the shelf
+            kps[8], kps[10] = (x + 40, 0.5 * H, 0.9), (x, 0.5 * H, 0.9)
+            out.append([Pose(frame=r, track_id=t.track_id, keypoints=kps, model_id="fake") for t in tracks])
+        return out
+
+
+def service(cfg: StoreConfig, tmp_log: EventLog) -> tuple[LiveService, FakeEstimator]:
+    est = FakeEstimator()
+    return LiveService(cfg, FakeDetector(), tracker_factory(cfg), est, tmp_log), est  # type: ignore[arg-type]
+
+
+def feed(svc: LiveService, t0: float, t1: float, fps: float = 15.0, epoch: int = 0) -> int:
+    img = np.zeros((4, 4, 3), np.uint8)
+    n = 0
+    for i in range(int((t1 - t0) * fps)):
+        r = ref(t0 + i / fps, seq=i, epoch=epoch)
+        if svc.due(r):
+            svc.step([(r, img)])
+            n += 1
+    return n
+
+
+def test_pickup_candidate_becomes_event_with_clip_job(cfg: StoreConfig, tmp_path):
+    log = EventLog(tmp_path / "e.sqlite")
+    svc, est = service(cfg, log)
+    analysed = feed(svc, 0.0, 4.0)
+    assert abs(analysed - 40) <= 1  # 15 fps camera throttled to detect_fps = 10 for 4 s
+    rows = log.db.execute("SELECT type, zone_id FROM events WHERE type='shelf_interaction'").fetchall()
+    assert rows == [("shelf_interaction", "s1")]
+    (job,) = log.due_clips(1e9)
+    e = log.event(job.event_id)
+    assert e.type == EventType.SHELF_INTERACTION and job.t0 < e.ts < job.t1
+    assert all(n == 1 for n in est.calls)  # one batched call per step (one camera per step here)
+    snap = svc.snapshot()
+    assert snap["cameras"]["cam01"]["analysed"] == analysed and snap["detector"] == "fake-det"
+
+
+def test_reconnect_flushes_open_reach_and_restarts_tracks(cfg: StoreConfig, tmp_path):
+    log = EventLog(tmp_path / "e.sqlite")
+    svc, _ = service(cfg, log)
+    feed(svc, 0.0, 1.5)  # hand in shelf when the camera drops
+    tracker = svc.cams["cam01"].tracker
+    feed(svc, 1.6, 1.8, epoch=1)
+    assert svc.cams["cam01"].tracker is not tracker and svc.cams["cam01"].epoch == 1
+    assert log.db.execute("SELECT COUNT(*) FROM clips").fetchone()[0] == 1
+
+
+def test_cameras_without_pose_skip_pose_and_unknown_cameras_are_ignored(cfg: StoreConfig, tmp_path):
+    svc, est = service(cfg, EventLog(tmp_path / "e.sqlite"))
+    r = ref(0.0, camera_id="cam02")
+    assert svc.due(r) and svc.cams["cam02"].smoother is None
+    svc.step([(r, np.zeros((4, 4, 3), np.uint8))])
+    assert est.calls == [] and not svc.due(ref(0.0, camera_id="nope"))
+
+
+def test_load_object_resolves_config_strings():
+    assert load_object("scs.site.live:LiveService") is LiveService

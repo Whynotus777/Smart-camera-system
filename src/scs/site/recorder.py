@@ -2,11 +2,10 @@
 costs no GPU and survives crashes.
 
 One supervised ffmpeg per camera copies the encoded video (never audio: `-map 0:v:0 -an`) into
-fixed-length segments named by their UTC start time. The clipper and the retention sweeper read
-time straight from the filename, so there is no index database to drift from what is on disk.
-MPEG-TS stays readable up to the last packet when ffmpeg or the box dies mid-segment; MP4 doesn't.
-A watchdog restarts a camera whose newest segment stops growing (Reolinks stall with RTSP up).
-"""
+fixed-length segments named by their UTC start time, one flat folder per camera. The clipper and the retention
+sweeper read time straight from the filename, so there is no index database to drift from what is on disk.
+MPEG-TS stays readable up to the last packet when ffmpeg or the box dies mid-segment; MP4 doesn't. A
+watchdog restarts a camera whose newest segment stops growing (Reolinks stall with RTSP up)."""
 
 from __future__ import annotations
 
@@ -44,7 +43,7 @@ def segment_root(store_dir: Path, camera_id: str) -> Path:
 def list_segments(store_dir: Path, camera_id: str, segment_s: float) -> list[Segment]:
     """All segments of a camera, oldest first; t1 is closed by the next segment when they are contiguous."""
     starts = []
-    for p in segment_root(store_dir, camera_id).glob("*/*/*.ts"):
+    for p in segment_root(store_dir, camera_id).glob("*.ts"):
         m = _SEG_RE.match(p.name)
         if m and m["cam"] == camera_id:
             starts.append((float(calendar.timegm(time.strptime(m["ts"], SEG_TS))), p))
@@ -69,15 +68,13 @@ def record_cmd(url: str, out_root: Path, camera_id: str, segment_s: int, transpo
     return [FFMPEG, *"-nostdin -hide_banner -loglevel warning".split(), *src, *(["-re"] if realtime else []),
             "-i", url, *"-map 0:v:0 -an -sn -dn -c copy -f segment -segment_format mpegts".split(),
             "-segment_time", str(segment_s), *"-segment_atclocktime 1 -reset_timestamps 1".split(),
-            *"-strftime 1 -strftime_mkdir 1".split(),
-            str(out_root / "%Y%m%d" / "%H" / f"{camera_id}_{SEG_TS}.ts")]
+            "-strftime", "1", str(out_root / f"{camera_id}_{SEG_TS}.ts")]
 
 
 def newest_age(store_dir: Path, camera_id: str, now: float | None = None) -> float | None:
     """Seconds since the newest segment was last written, or None if the camera never recorded."""
-    hours = sorted(segment_root(store_dir, camera_id).glob("*/*"))
-    files = sorted(hours[-1].glob("*.ts")) if hours else []
-    return (now or time.time()) - files[-1].stat().st_mtime if files else None
+    newest = max(segment_root(store_dir, camera_id).glob("*.ts"), default=None)  # names sort by start time
+    return (now or time.time()) - newest.stat().st_mtime if newest else None
 
 
 def supervise(cmd: list[str], camera_id: str, store_dir: Path, stop: threading.Event,
@@ -85,6 +82,7 @@ def supervise(cmd: list[str], camera_id: str, store_dir: Path, stop: threading.E
     """Run `cmd` until `stop`; restart it on exit or stall, with jittered exponential backoff."""
     backoff = backoff or Backoff(initial_s=1.0)
     while not stop.is_set():
+        segment_root(store_dir, camera_id).mkdir(parents=True, exist_ok=True)  # segment muxer won't
         started = time.time()
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,  # noqa: S603
                              stderr=subprocess.PIPE, text=True, env={**os.environ, "TZ": "UTC"},

@@ -12,8 +12,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # GPU/perception deps are installed per task; see AGENTS.md "Environment".
-perception = ["opencv-python-headless>=4.9", "av>=12"]
-dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-PyYAML>=6", "opencv-python-headless>=4.9"]
+perception = ["opencv-python-headless>=4.9,<5", "av>=12"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-PyYAML>=6", "opencv-python-headless>=4.9,<5"]
 # Shared GPU stack so every agent gets the same sm_120-capable torch (AGENTS.md "Environment").
 # uv resolves these from the CUDA 12.8 wheel index below: uv pip install -e ".[dev,torch]"
 torch = ["torch>=2.7", "torchvision>=0.22"]

@@ -1,0 +1,32 @@
+# The store stack: one container per role from one image, host networking for camera RTSP/ONVIF,
+# all state under /srv/scs, camera URLs from a root-only env file; only `live` gets the GPU.
+# Run from the repo root: SCS_STORE=store-zero docker compose -f deploy/store/compose.yaml up -d
+x-role: &role
+  image: scs-site:${SCS_TAG:-latest}
+  build: {context: ../.., dockerfile: deploy/store/Dockerfile}
+  network_mode: host
+  restart: unless-stopped
+  env_file: [/etc/scs/store.env]
+  volumes: ["/srv/scs:/srv/scs"]
+  logging: {driver: local, options: {max-size: 20m, max-file: "5"}}
+
+services:
+  record:
+    <<: *role
+    command: [run, record, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  live:
+    <<: *role
+    command: [run, live, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu, video, compute, utility]}]
+  clips:
+    <<: *role
+    command: [run, clips, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  retention:
+    <<: *role
+    command: [run, retention, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  status:
+    <<: *role
+    command: [run, status, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]

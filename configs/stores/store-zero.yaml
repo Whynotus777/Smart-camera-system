@@ -272,10 +272,10 @@ inference:
   tracker: appearance
   pose_backend: scs.perception.pose_rtmpose:RTMPoseTRT
   pose_kwargs:
-    engine_path: /srv/scs/models/rtmpose-m_b32_fp16.engine
+    engine_path: /srv/scs/models/rtmpose/rtmpose-m_body7_b32_fp16.engine
     model_id: rtmpose-m-body7@trt-fp16
   detector_kwargs:
-    engine: /srv/scs/models/dfine_bf16_b16.engine
+    engine: /srv/scs/models/dfine-s/dfine_bf16_b16.engine
   detect_fps: 10
   max_batch: 16
   batch_deadline_s: 0.02

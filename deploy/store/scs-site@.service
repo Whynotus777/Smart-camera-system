@@ -1,0 +1,25 @@
+# systemd fallback without Docker: one unit instance per role (scs-site@record ... scs-site@status),
+# each restarted on failure, all reading the store name and camera URLs from /etc/scs/store.env.
+[Unit]
+Description=SCS store role %i
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=scs
+EnvironmentFile=/etc/scs/store.env
+WorkingDirectory=/opt/scs
+Environment=TZ=UTC PYTHONUNBUFFERED=1
+ExecStart=/bin/sh -c 'exec /opt/scs/.venv/bin/python -m scs.site run %i configs/stores/$SCS_STORE.yaml'
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/scs
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

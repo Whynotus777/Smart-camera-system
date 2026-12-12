@@ -1,0 +1,42 @@
+"""GPU budget numbers for Store Zero and the CLI entry points that installers run."""
+
+from __future__ import annotations
+
+import pytest
+from site_helpers import STORE_ZERO
+
+from scs.site.budget import estimate
+from scs.site.cli import main
+from scs.site.config import StoreConfig
+
+
+def test_store_zero_fits_a_4090_and_a_4070():
+    cfg = StoreConfig.load(STORE_ZERO)
+    b90, b70 = estimate(cfg, "rtx4090"), estimate(cfg, "rtx4070")
+    assert (b90.analytics_cameras, b90.pose_cameras) == (12, 11)
+    assert b90.nvdec_pct == b70.nvdec_pct == pytest.approx(43.9, abs=0.1)  # one Ada NVDEC, 12 x 4K15 H.265
+    assert b90.compute_pct < 30 < b70.compute_pct < 60 and b70.vram_gb < 12
+    assert b90.verdict == b70.verdict == "ok"
+    assert b90.disk_tb_for_retention == pytest.approx(2.39, abs=0.01)  # 72 h of 12 x 6 Mbps
+
+
+def test_more_load_flips_the_verdict():
+    cfg = StoreConfig.load(STORE_ZERO)
+    heavy = cfg.model_copy(update={"inference": cfg.inference.model_copy(update={"detect_fps": 15,
+                                                                                  "people_per_camera": 6})})
+    assert estimate(heavy, "rtx4070").verdict == "over" and estimate(heavy, "rtx4090").verdict != "over"
+
+
+def test_cli_validate_budget_and_errors(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+    cfg = StoreConfig.load(STORE_ZERO)
+    for c in cfg.cameras:
+        monkeypatch.delenv(c.rtsp_main_env, raising=False)
+    assert main(["validate", str(STORE_ZERO)]) == 1
+    for c in cfg.cameras:
+        monkeypatch.setenv(c.rtsp_main_env, "rtsp://cam")
+    assert main(["validate", str(STORE_ZERO)]) == 0
+    assert main(["budget", str(STORE_ZERO), "--gpu", "rtx4070"]) == 0
+    out = capsys.readouterr().out
+    assert "store-zero: 12 cameras (11 with pose)" in out and "RTX 4070" in out
+    with pytest.raises(SystemExit):
+        main(["run", "nope", str(STORE_ZERO)])

@@ -88,9 +88,9 @@ def sweep(cfg: StoreConfig, now: float, used_pct: Callable[[Path], float] = disk
                 break
             p.unlink(missing_ok=True)
             res.evicted += 1
-    for sub in ("segments", "clips"):
-        if (root / sub).exists():
-            _rmdirs(root / sub)
+    for d in (root / "clips").glob("*/"):  # emptied day folders; camera segment folders stay for ffmpeg
+        if not any(d.iterdir()):
+            d.rmdir()
     return res
 
 
