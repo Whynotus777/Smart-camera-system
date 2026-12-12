@@ -1,4 +1,4 @@
-# systemd fallback without Docker: one unit instance per role (scs-site@record ... scs-site@status),
+# systemd fallback without Docker: one unit instance per role (scs-site@record ... scs-site@upload),
 # each restarted on failure, all reading the store name and camera URLs from /etc/scs/store.env.
 [Unit]
 Description=SCS store role %i

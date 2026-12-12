@@ -30,3 +30,6 @@ services:
   status:
     <<: *role
     command: [run, status, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  upload:
+    <<: *role
+    command: [run, upload, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]

@@ -6,7 +6,7 @@ binary serves every store and every role and only the config path changes.
     health CONFIG [--json]           per-camera resolution / fps / keyframes / first-frame latency
     preview CONFIG --out DIR         stills with zones drawn, for redrawing polygons on site
     budget CONFIG [--gpu rtx4070]    GPU / VRAM / disk estimate for this camera plan
-    run {record,live,clips,retention,status} CONFIG
+    run {record,live,clips,retention,status,upload} CONFIG
     sweep CONFIG                     one retention pass now
     label-export CONFIG --out FILE   review-queue clips as Label Studio tasks (+ FILE.xml labeling config)
     label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
@@ -26,7 +26,8 @@ from pathlib import Path
 
 from scs.site.config import StoreConfig, check
 
-ROLES = {"record": "recorder", "live": "live", "clips": "clips", "retention": "retention", "status": "status"}
+ROLES = {"record": "recorder", "live": "live", "clips": "clips", "retention": "retention", "status": "status",
+         "upload": "upload"}
 
 
 def _say(msg: str) -> None:

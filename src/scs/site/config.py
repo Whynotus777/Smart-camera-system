@@ -113,6 +113,21 @@ class Labeling(_Cfg):
         return self
 
 
+class Upload(_Cfg):
+    backend: Literal["off", "local", "s3"] = "off"  # where clips + manifests go (upload.py); never segments
+    target: str = ""  # local: directory path; s3: bucket name (credentials come from the env file)
+    prefix: str = ""  # key prefix in front of <site_id>/clips/... and <site_id>/manifests/...
+    endpoint_url: str | None = None  # S3-compatible endpoint (MinIO, R2, B2); None means AWS
+    part_mb: int = Field(default=8, ge=5, le=512)  # S3 parts must be >= 5 MiB except the last
+    poll_s: float = Field(default=60, gt=0)
+
+    @model_validator(mode="after")
+    def _target(self) -> Upload:
+        if self.backend != "off" and not self.target:
+            raise ValueError(f"upload.backend {self.backend} needs upload.target")
+        return self
+
+
 class Dashboard(_Cfg):
     host: str = "127.0.0.1"  # local only; reach it over SSH, or bind 0.0.0.0 on a closed VLAN
     port: int = Field(default=8780, ge=1, le=65535)
@@ -130,6 +145,7 @@ class StoreConfig(SiteConfig):
     inference: Inference = Inference()
     dashboard: Dashboard = Dashboard()
     labeling: Labeling = Labeling()
+    upload: Upload = Upload()
     planograms: dict[str, list[str]] = Field(default_factory=dict)  # planogram id -> SKUs on that shelf face
 
     @model_validator(mode="after")

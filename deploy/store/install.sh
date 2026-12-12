@@ -53,7 +53,7 @@ if [[ $MODE == --systemd ]]; then
   (cd /opt/scs && /opt/scs/.venv/bin/python -m scs.site validate "$CONFIG")
   install -m 0644 "$REPO/deploy/store/scs-site@.service" /etc/systemd/system/
   systemctl daemon-reload
-  systemctl enable --now scs-site@record scs-site@live scs-site@clips scs-site@retention scs-site@status
+  systemctl enable --now scs-site@record scs-site@live scs-site@clips scs-site@retention scs-site@status scs-site@upload
 else
   if ! command -v docker >/dev/null; then
     say "Docker Engine"

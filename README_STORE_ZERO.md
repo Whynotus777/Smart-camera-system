@@ -21,10 +21,11 @@ per camera; retention auto-deletes; exported clips are face-pixelated by default
                                                      -> events + clip jobs in db/events.sqlite, state/live.json
           clips      clip jobs -> cut from segments (no re-encode) -> optional face pixelation -> clips/ + manifests/
           retention  every 5 min: delete by age, evict oldest footage above the disk watermark
+          upload     clips + manifests -> training bucket (resumable, verified, then local clip deleted)
           status     http://127.0.0.1:8780  (/  HTML, /api/status JSON, /healthz 200/503, 503 on a clock > 1 s off)
 ```
 
-One image, one config, five role processes (`python -m scs.site run <role> <config>`). They share nothing
+One image, one config, six role processes (`python -m scs.site run <role> <config>`). They share nothing
 but the disk: SQLite (WAL) is the system of record for events and clip jobs, and segment times come from
 filenames, so any role can crash and restart without losing data. Only `live` touches the GPU.
 
@@ -41,6 +42,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
 | `onboard.py` | ONVIF WS-Discovery, RTSP port scan, stream health vs camera profile, zone preview images |
 | `status.py` | Status page and health endpoint |
+| `upload.py` | Resumable, checksum-verified upload of clips + manifests (never segments) to S3-compatible or a directory |
 | `clock.py` | chrony NTP offset and per-camera ONVIF clock drift for `status`; unhealthy above 1 s |
 | `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
 | `cli.py` | `validate, discover, health, preview, budget, sweep, run <role>` |
@@ -102,7 +104,7 @@ audio off, and a dedicated low-privilege RTSP user.
    First run installs the NVIDIA driver and asks for a reboot; rerun it. It creates `/etc/scs/store.env`
    (root, 0600) from `deploy/store/store.env.example` and stops until every `CHANGE_ME` is replaced.
 2. **Fill in camera URLs** in `/etc/scs/store.env`, then rerun step 1. It installs Docker + NVIDIA Container
-   Toolkit, builds the image, runs `validate`, and starts all five roles. No Docker? add `--systemd`.
+   Toolkit, builds the image, runs `validate`, and starts all six roles. No Docker? add `--systemd`.
 3. **Find and check cameras** (inside the image: `docker compose -f deploy/store/compose.yaml run --rm live <cmd>`,
    or with `python -m scs.site` from a venv):
    - `discover --cidr 10.20.0.0/24` lists ONVIF cameras and open RTSP ports.
@@ -138,7 +140,7 @@ No code changes. If a store needs one, the change belongs in the config schema s
 
 ## 5. Tests
 
-`uv sync --frozen --extra dev --extra perception` (exact versions from `uv.lock`) plus ffmpeg, then
+`uv sync --frozen --extra dev --extra perception --extra upload` (exact versions from `uv.lock`) plus ffmpeg, then
 `uv run pytest -m "not gpu and not data and not slow"` (what CI runs). After changing dependencies, run `uv lock`
 and commit `uv.lock`.
 `tests/site/` covers config rules, the interaction state machine, the live service end to end with fake
