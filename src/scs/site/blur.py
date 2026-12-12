@@ -1,18 +1,21 @@
 """Optional face blur for exported training clips, using face locations only and never identity, so
 clips can leave the box without exposing who was in them.
 
-OpenCV's bundled Haar cascades (frontal + profile) find face boxes on the CPU with no downloaded
-weights and no identity features. Boxes are padded and held for a few frames after the last hit,
-so one missed detection doesn't flash an unblurred face, and pixelation (not a light Gaussian)
-makes the region unrecoverable. This is a baseline: overhead views show few frontal faces, and a
-stronger detection-only model with measured recall is a handoff ticket.
+OpenCV's YuNet (a 230 KB face detector, MIT) finds face boxes on the CPU with no identity features,
+run at a low confidence floor because a stray box costs a little extra pixelation and a miss leaks a face.
+Boxes are padded and held for a few frames after the last hit, so one missed detection doesn't flash an
+unblurred face, and pixelation (not a light Gaussian) makes the region unrecoverable. Failing closed: if
+the detector raises on a frame the whole frame is pixelated, and a clip with too many such frames, or
+with frames the decoder dropped, is rejected instead of exported. Recall is measured in blur_eval.py.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,33 +25,52 @@ from scs.app.source import FFMPEG, FFPROBE, die_with_parent
 
 Box = tuple[int, int, int, int]  # x, y, w, h in frame pixels
 Detector = Callable[[np.ndarray], list[Box]]
+MODEL_URL = ("https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/"
+             "face_detection_yunet/face_detection_yunet_2023mar.onnx")
+MODEL_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+MODEL_PATH = Path(os.environ.get("SCS_FACE_MODEL", Path(__file__).resolve().parents[3] / "models" / "yunet"
+                                  / "face_detection_yunet_2023mar.onnx"))
+MAX_BLANK_FRAC = 0.25  # a clip with more detector failures than this is dropped, not exported
 
 
-class HaarFaces:
-    """Face *detector* (boxes only) from OpenCV's bundled cascades, run on a downscaled grey frame."""
+def fetch_model(path: Path = MODEL_PATH) -> Path:
+    """Download the pinned YuNet weights (230 KB, not committed) unless already present and intact."""
+    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == MODEL_SHA256:
+        return path
+    with urllib.request.urlopen(MODEL_URL, timeout=60) as r:  # noqa: S310 (pinned https URL)
+        data = r.read()
+    if hashlib.sha256(data).hexdigest() != MODEL_SHA256:
+        raise OSError(f"{MODEL_URL} does not match the pinned sha256")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return path
 
-    def __init__(self, work_width: int = 960, min_face_frac: float = 0.012) -> None:
+
+class YuNetFaces:
+    """Face *detector* (boxes only; its landmark output is discarded) running OpenCV's YuNet on the CPU.
+
+    The confidence floor is deliberately low: a stray box only pixelates a little extra, a miss leaks a face.
+    Frames larger than `work_side` are downscaled for detection and the boxes scaled back."""
+
+    def __init__(self, min_conf: float = 0.2, work_side: int = 1280, model: Path = MODEL_PATH) -> None:
         import cv2
 
-        root = Path(cv2.data.haarcascades)  # type: ignore[attr-defined]
-        self.cascades = [cv2.CascadeClassifier(str(root / n))  # type: ignore[attr-defined]
-                         for n in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml")]
-        self.work_width, self.min_face_frac = work_width, min_face_frac
+        if not model.is_file():
+            raise FileNotFoundError(f"{model} missing: run python -m scs.site fetch-models")
+        self.net = cv2.FaceDetectorYN.create(str(model), "", (320, 320), min_conf, 0.3, 5000)
+        self.work_side = work_side
 
     def __call__(self, bgr: np.ndarray) -> list[Box]:
         import cv2
 
-        s = min(1.0, self.work_width / bgr.shape[1])
-        grey = cv2.equalizeHist(cv2.cvtColor(cv2.resize(bgr, None, fx=s, fy=s), cv2.COLOR_BGR2GRAY))
-        side = max(12, int(self.min_face_frac * grey.shape[1]))
-        boxes: list[Box] = []
-        for flip in (False, True):  # the profile cascade only sees one side; mirror for the other
-            img = np.ascontiguousarray(grey[:, ::-1]) if flip else grey
-            for c in self.cascades:
-                for x, y, w, h in c.detectMultiScale(img, 1.1, 4, minSize=(side, side)):
-                    x = img.shape[1] - x - w if flip else x
-                    boxes.append((int(x / s), int(y / s), int(w / s), int(h / s)))
-        return boxes
+        s = min(1.0, self.work_side / max(bgr.shape[:2]))
+        small = cv2.resize(bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bgr
+        self.net.setInputSize((small.shape[1], small.shape[0]))
+        faces = self.net.detect(small)[1]
+        return [] if faces is None else [(int(x / s), int(y / s), int(w / s), int(h / s))
+                                         for x, y, w, h in faces[:, :4]]
 
 
 def padded(box: Box, pad: float, shape: tuple[int, ...]) -> tuple[int, int, int, int]:
@@ -72,16 +94,22 @@ def pixelate(img: np.ndarray, box: Box, pad: float, cells: int = 8) -> None:
 
 
 class FaceBlurrer:
-    """Stateful per clip: blurs this frame's detections plus any seen in the last `hold_frames` frames."""
+    """Stateful per clip: blurs this frame's detections plus any seen in the last `hold_frames` frames.
+    A detector error pixelates the whole frame and counts in `blanked` (fail closed)."""
 
     def __init__(self, detect: Detector | None = None, hold_frames: int = 8, pad: float = 0.35) -> None:
-        self.detect = detect or HaarFaces()
+        self.detect = detect or YuNetFaces()
         self.hold_frames, self.pad = hold_frames, pad
         self.active: list[tuple[Box, int]] = []
-        self.faces_seen = 0
+        self.faces_seen = self.blanked = 0
 
     def __call__(self, bgr: np.ndarray) -> np.ndarray:
-        found = self.detect(bgr)
+        try:
+            found = self.detect(bgr)
+        except Exception:  # noqa: BLE001 (whatever broke, no unblurred frame may leave)
+            self.blanked += 1
+            pixelate(bgr, (0, 0, bgr.shape[1], bgr.shape[0]), 0.0)
+            return bgr
         self.faces_seen += len(found)
         held = [(b, ttl - 1) for b, ttl in self.active if ttl > 1]
         self.active = held + [(b, self.hold_frames) for b in found]
@@ -126,6 +154,10 @@ def blur_video(src: Path, dst: Path, blurrer: FaceBlurrer) -> int:
         out.stdin.close()
         if dec.wait(60) or out.wait(300) or n == 0:
             raise RuntimeError(f"blur re-encode failed for {src.name} after {n} frames")
+        if n < 0.9 * info["duration"] * fps:
+            raise RuntimeError(f"{src.name}: decoder dropped frames ({n} of ~{info['duration'] * fps:.0f})")
+        if blurrer.blanked > MAX_BLANK_FRAC * n:
+            raise RuntimeError(f"{src.name}: face detector failed on {blurrer.blanked} of {n} frames")
         os.replace(tmp, dst)
     finally:
         dec.kill()

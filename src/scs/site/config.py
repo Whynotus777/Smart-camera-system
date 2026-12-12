@@ -17,6 +17,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scs.contracts import CameraInstall, CameraProfile, SiteConfig, StreamSpec, Zone, ZoneType
+from scs.site import blur
 
 PROFILES_DIR = Path(__file__).resolve().parents[3] / "configs" / "camera_profiles"
 
@@ -76,6 +77,8 @@ class Privacy(_Cfg):
     face_recognition: Literal[False] = False  # hard rule: no identification, no biometric templates
     blur_faces_on_export: bool = True  # pixelate faces in exported training clips
     blur_min_recall: float = Field(default=0.0, ge=0, le=1)  # CI gate: blur-stage face recall (blur_eval.py)
+    blur_min_conf: float = Field(default=0.2, gt=0, lt=1)  # face detector floor: low on purpose, misses leak
+    blur_work_side: int = Field(default=1280, ge=320)  # longest frame side the detector sees (px)
 
 
 class Interaction(_Cfg):
@@ -190,6 +193,8 @@ def check(cfg: StoreConfig, profiles_dir: Path = PROFILES_DIR) -> list[str]:
               if not (profiles_dir / f"{c.profile_id}.yaml").is_file()]
     issues += [f"{c.camera_id}: env var {c.rtsp_main_env} is not set" for c in cfg.cameras
                if not os.environ.get(c.rtsp_main_env)]
+    if cfg.privacy.blur_faces_on_export and not blur.MODEL_PATH.is_file():
+        issues.append(f"face blur model missing at {blur.MODEL_PATH}: run python -m scs.site fetch-models")
     issues += [f"{c.camera_id}: pose is on but no {'/'.join(cfg.interaction.zone_types)} zone is drawn"
                for c in cfg.cameras
                if c.pose and not any(z.type in cfg.interaction.zone_types for z in c.zones)]

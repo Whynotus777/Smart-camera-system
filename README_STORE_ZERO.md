@@ -38,8 +38,8 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `eventlog.py` | SQLite events + clip-job queue (idempotent inserts, retries) |
 | `labeling.py` | Auto-label every clip, route uncertain/safety/audit clips to the review queue, Label Studio round trip |
 | `clips.py` | Keyframe-exact stream-copy clip cuts and the labeling manifest |
-| `blur.py` | Detection-only face pixelation (OpenCV Haar), boxes held across missed frames |
-| `blur_eval.py` | Face-blur recall on a public labeled set (Open Images), gated in CI by `privacy.blur_min_recall` |
+| `blur.py` | Detection-only face pixelation (OpenCV YuNet, low confidence floor); fails closed on detector errors or dropped frames |
+| `blur_eval.py` | Face-blur recall, false blur and latency on a public labeled set (Open Images), gated in CI by `privacy.blur_min_recall` |
 | `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
 | `onboard.py` | ONVIF WS-Discovery, RTSP port scan, stream health vs camera profile, zone preview images |
 | `status.py` | Status page and health endpoint |
@@ -48,7 +48,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `clock.py` | chrony NTP offset and per-camera ONVIF clock drift for `status`; unhealthy above 1 s |
 | `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
 | `fleet.py` | Central monitor over the VPN: alerts on a camera or store down > 5 min, disk > 85 % (`configs/fleet.example.yaml`) |
-| `cli.py` | `validate, discover, health, preview, budget, sweep, label-export, label-import, camera-config, fleet, run <role>` |
+| `cli.py` | `validate, discover, health, preview, budget, sweep, label-export, label-import, camera-config, fetch-models, fleet, run <role>` |
 
 ### Data layout (`/srv/scs/<store-id>/`)
 
@@ -172,11 +172,11 @@ Each ticket is independent, sized for one agent, with the done-check stated.
 4. **Measure the GPU budget on the store box.** Run `scs.ingest.bench` (12 streams, NVDEC) and the live role
    under load; record NVDEC %, GPU util, VRAM, end-to-end latency. Replace the estimates in section 2 and the
    constants in `budget.py`. Done: measured table committed; 4070 decision made.
-5. **Face blur recall.** Harness done: `python -m scs.site.blur_eval fetch` then `score` measures what the blur
-   stage hides on 200 Open Images photos; CI fails below `privacy.blur_min_recall`. Haar baseline: **0.609** of
-   faces >= 32 px (195/320), 0.575 at all sizes, 1.9 stray boxes per image. Still open, target 0.95: swap the
-   detector inside `blur.py` for a stronger detection-only model (no embeddings, no identification), raise the gate,
-   and repeat on 200 frames exported from the store's own cameras (overhead views differ from these photos).
+5. **Face blur recall.** Done on public photos: YuNet at confidence 0.2 hides **0.975** of faces >= 32 px (Haar was
+   0.609); CI gates at `privacy.blur_min_recall` 0.97; detector errors or dropped frames fail closed. Table and
+   gaps in `docs/reports/store-zero-face-blur.md`. Still open: label 200 frames exported from the store's own
+   cameras (overhead, 4K, IR night), add them to the eval and gate on that recall, and time `blur_eval score` on
+   the store CPU.
 6. **Auto-labeling with human review by exception.** The model labels every clip and confident labels go
    straight into training data. Only uncertain clips (below `labeling.auto_accept_min_conf`), safety clips
    (`labeling.human_review_types`, always, at any confidence) and a non-blocking audit sample

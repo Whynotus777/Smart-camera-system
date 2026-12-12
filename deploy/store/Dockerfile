@@ -16,7 +16,8 @@ COPY src ./src
 COPY configs ./configs
 # Editable so configs/camera_profiles resolves next to the code; torch and TensorRT come from the base image.
 # transformers + onnx are only for building engines on site (README_STORE_ZERO.md, "Build engines").
-RUN pip install --no-cache-dir -e ".[perception,upload]" transformers onnx
+RUN pip install --no-cache-dir -e ".[perception,upload]" transformers onnx \
+    && python -m scs.site fetch-models  # the pinned face-blur detector (checked by sha256)
 
 ENV PYTHONUNBUFFERED=1 TZ=UTC NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 ENTRYPOINT ["python", "-m", "scs.site"]

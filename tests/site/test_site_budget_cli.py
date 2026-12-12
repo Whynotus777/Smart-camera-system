@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from site_helpers import STORE_ZERO
 
+from scs.site import blur
 from scs.site.budget import estimate
 from scs.site.cli import main
 from scs.site.config import StoreConfig
@@ -27,10 +30,14 @@ def test_more_load_flips_the_verdict():
     assert estimate(heavy, "rtx4070").verdict == "over" and estimate(heavy, "rtx4090").verdict != "over"
 
 
-def test_cli_validate_budget_and_errors(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture):
+def test_cli_validate_budget_and_errors(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+                                         tmp_path: Path):
     cfg = StoreConfig.load(STORE_ZERO)
     for c in cfg.cameras:
         monkeypatch.delenv(c.rtsp_main_env, raising=False)
+    model = tmp_path / "yunet.onnx"
+    model.write_bytes(b"x")
+    monkeypatch.setattr(blur, "MODEL_PATH", model)  # validate also checks the blur model is installed
     assert main(["validate", str(STORE_ZERO)]) == 1
     for c in cfg.cameras:
         monkeypatch.setenv(c.rtsp_main_env, "rtsp://cam")

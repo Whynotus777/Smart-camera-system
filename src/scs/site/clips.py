@@ -22,7 +22,7 @@ from pathlib import Path
 from scs.app.evidence import atomic_ffmpeg
 from scs.app.source import FFPROBE
 from scs.contracts import Event
-from scs.site.blur import FaceBlurrer, blur_video, video_stream
+from scs.site.blur import FaceBlurrer, YuNetFaces, blur_video, video_stream
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.labeling import auto_label, enqueue
@@ -107,9 +107,11 @@ def read_manifest(paths: Iterable[Path]) -> list[dict]:
 
 
 def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str], None] = print,
-                blurrer: Callable[[], FaceBlurrer] = FaceBlurrer, max_attempts: int = 5) -> int:
+                blurrer: Callable[[], FaceBlurrer] | None = None, max_attempts: int = 5) -> int:
     """Export every clip whose post-roll is on disk; returns how many were written."""
     done = 0
+    p = cfg.privacy
+    blurrer = blurrer or (lambda: FaceBlurrer(YuNetFaces(p.blur_min_conf, p.blur_work_side)))
     for job in log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts):
         log.clip_attempt(job.event_id)
         e = log.event(job.event_id)

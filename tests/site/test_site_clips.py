@@ -9,7 +9,7 @@ import pytest
 from site_helpers import make_segments, need_ffmpeg
 
 from scs.contracts import Event, EventType
-from scs.site.blur import FaceBlurrer, video_stream
+from scs.site.blur import MODEL_PATH, FaceBlurrer, video_stream
 from scs.site.clips import clip_path, manifest_path, process_due, read_manifest
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
@@ -64,6 +64,15 @@ def test_blur_pass_reencodes_every_frame(cfg: StoreConfig, tmp_path):
     assert video_stream(clip)["codec_name"] == "h264" and len(seen) == 35
     (rec,) = read_manifest(cfg.store_dir.glob("manifests/*.jsonl"))
     assert rec["face_blurred"] is True
+
+
+def test_default_blurrer_is_the_configured_yunet(cfg: StoreConfig):
+    if not MODEL_PATH.is_file():
+        pytest.skip("run python -m scs.site fetch-models")
+    cfg = cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={"blur_faces_on_export": True})})
+    log, _ = setup(cfg)
+    assert process_due(cfg, log, time.time()) == 1  # no blurrer argument: built from cfg.privacy
+    assert read_manifest(cfg.store_dir.glob("manifests/*.jsonl"))[0]["face_blurred"] is True
 
 
 def test_failures_retry_then_give_up_without_leaving_files(cfg: StoreConfig):

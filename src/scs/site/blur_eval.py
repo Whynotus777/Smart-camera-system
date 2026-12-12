@@ -24,6 +24,7 @@ import json
 import os
 import random
 import sys
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from scs.site.blur import Box, Detector, HaarFaces, padded
+from scs.site.blur import Box, Detector, YuNetFaces, padded
 from scs.site.config import StoreConfig
 
 REPO = Path(__file__).resolve().parents[3]
@@ -116,6 +117,8 @@ class Recall:
     gated_faces: int  # faces with a short side >= MIN_FACE_PX
     gated_recalled: int
     stray_boxes_per_image: float  # detections that touch no face, a cost in pointless pixelation
+    false_blur_pct: float  # mean share of each image pixelated although no labeled face is there
+    detect_ms: float  # mean detector time per image
 
     @property
     def recall(self) -> float:
@@ -131,15 +134,23 @@ def score(detect: Detector, items: list[tuple[Path, list[Box]]], pad: float = 0.
     import cv2
 
     faces = hidden = gated = gated_hidden = stray = 0
+    spare = spent = 0.0
     for path, truth in items:
         img = cv2.imread(str(path))
         if img is None:
             raise FileNotFoundError(path)
         mask = np.zeros(img.shape[:2], bool)
+        t0 = time.perf_counter()
         found = detect(img)
+        spent += time.perf_counter() - t0
         for b in found:
             x0, y0, x1, y1 = padded(b, pad, img.shape)
             mask[y0:y1, x0:x1] = True
+        face_area = np.zeros_like(mask)
+        for b in truth:
+            x0, y0, x1, y1 = padded(b, pad, img.shape)
+            face_area[y0:y1, x0:x1] = True
+        spare += (mask & ~face_area).mean()
         for x, y, w, h in truth:
             ok = bool(mask[max(0, y): y + h, max(0, x): x + w].sum() >= COVER * w * h)
             faces += 1
@@ -148,7 +159,22 @@ def score(detect: Detector, items: list[tuple[Path, list[Box]]], pad: float = 0.
                 gated += 1
                 gated_hidden += ok
         stray += sum(not any(_touch(b, t) for t in truth) for b in found)
-    return Recall(len(items), faces, hidden, gated, gated_hidden, stray / max(1, len(items)))
+    n = max(1, len(items))
+    return Recall(len(items), faces, hidden, gated, gated_hidden, stray / n, 100 * spare / n,
+                  1000 * spent / n)
+
+
+def frame_ms(detect: Detector, threads: int, runs: int = 10) -> float:
+    """Detector time on one 3840x2160 frame (the store's cameras) with OpenCV limited to `threads`."""
+    import cv2
+
+    frame = np.random.default_rng(0).integers(0, 255, (2160, 3840, 3), dtype=np.uint8)
+    cv2.setNumThreads(threads)
+    detect(frame)
+    t0 = time.perf_counter()
+    for _ in range(runs):
+        detect(frame)
+    return 1000 * (time.perf_counter() - t0) / runs
 
 
 def _touch(a: Box, b: Box) -> bool:
@@ -171,12 +197,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{fetch(a.n)} images -> {DATA_DIR}")
         return 0
     cfg = StoreConfig.load(a.config)
-    result = score(HaarFaces(), load())
-    ok = passes(result, cfg.privacy.blur_min_recall)
+    p = cfg.privacy
+    detect = YuNetFaces(p.blur_min_conf, p.blur_work_side)
+    result = score(detect, load())
+    ok = passes(result, p.blur_min_recall)
     print(f"{result.images} images, {result.faces} faces; recall of faces >= {MIN_FACE_PX}px: "
           f"{result.recall:.3f} ({result.gated_recalled}/{result.gated_faces}), all sizes: "
-          f"{result.recall_all_sizes:.3f}; stray boxes/image {result.stray_boxes_per_image:.2f}; "
-          f"gate {cfg.privacy.blur_min_recall}: {'PASS' if ok else 'FAIL'}")
+          f"{result.recall_all_sizes:.3f}; stray boxes/image {result.stray_boxes_per_image:.2f}, false blur "
+          f"{result.false_blur_pct:.1f} % of the frame; {result.detect_ms:.0f} ms/image, 4K frame "
+          f"{frame_ms(detect, 1):.0f} ms (1 thread) / {frame_ms(detect, os.cpu_count() or 1):.0f} ms "
+          f"({os.cpu_count()} threads); gate {p.blur_min_recall}: {'PASS' if ok else 'FAIL'}")
     return int(not ok)
 
 

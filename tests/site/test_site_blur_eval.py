@@ -1,5 +1,5 @@
 """Blur recall harness: the scoring counts what the blur stage would actually pixelate, the gate fails below
-the config threshold, and Haar's recall on the public Open Images face set must meet the store's threshold."""
+the config threshold, and the store's detector must meet the threshold on the public Open Images face set."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from site_helpers import STORE_ZERO, store_dict
 
 from scs.site import blur_eval
-from scs.site.blur import Box, HaarFaces
+from scs.site.blur import MODEL_PATH, Box, YuNetFaces
 from scs.site.config import StoreConfig
 
 
@@ -64,15 +64,16 @@ def test_gate_fails_below_the_threshold_and_with_nothing_to_measure(tmp_path: Pa
 def test_threshold_is_validated_config(tmp_path: Path):
     with pytest.raises(ValidationError):
         StoreConfig.model_validate(store_dict(tmp_path, privacy={"blur_min_recall": 1.2}))
-    assert StoreConfig.load(STORE_ZERO).privacy.blur_min_recall >= 0.5  # a real gate, not the 0 default
+    assert StoreConfig.load(STORE_ZERO).privacy.blur_min_recall >= 0.95  # a real gate, not the 0 default
 
 
-def test_haar_recall_on_open_images_meets_the_store_threshold():
-    if not (blur_eval.DATA_DIR / "index.json").is_file():
+def test_detector_recall_on_open_images_meets_the_store_threshold():
+    if not ((blur_eval.DATA_DIR / "index.json").is_file() and MODEL_PATH.is_file()):
         if os.environ.get("SCS_REQUIRE_FACE_EVAL"):
-            pytest.fail("face eval set missing: python -m scs.site.blur_eval fetch")
-        pytest.skip("face eval set not fetched: python -m scs.site.blur_eval fetch")
-    need = StoreConfig.load(STORE_ZERO).privacy.blur_min_recall
-    r = blur_eval.score(HaarFaces(), blur_eval.load())
+            pytest.fail("face eval set or model missing: blur_eval fetch, then scs.site fetch-models")
+        pytest.skip("not fetched: python -m scs.site.blur_eval fetch; python -m scs.site fetch-models")
+    p = StoreConfig.load(STORE_ZERO).privacy
+    need = p.blur_min_recall
+    r = blur_eval.score(YuNetFaces(p.blur_min_conf, p.blur_work_side), blur_eval.load())
     assert r.gated_faces >= 200, "the eval set is too small to gate on"
     assert blur_eval.passes(r, need), f"blur recall {r.recall:.3f} < {need}"

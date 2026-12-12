@@ -50,7 +50,7 @@ if [[ $MODE == --systemd ]]; then
   python3 -m venv --system-site-packages /opt/scs/.venv
   /opt/scs/.venv/bin/pip install -q --extra-index-url https://download.pytorch.org/whl/cu128 \
       -e "/opt/scs[perception,torch]" tensorrt
-  (cd /opt/scs && /opt/scs/.venv/bin/python -m scs.site validate "$CONFIG")
+  (cd /opt/scs && /opt/scs/.venv/bin/python -m scs.site fetch-models && /opt/scs/.venv/bin/python -m scs.site validate "$CONFIG")
   install -m 0644 "$REPO/deploy/store/scs-site@.service" /etc/systemd/system/
   systemctl daemon-reload
   systemctl enable --now scs-site@record scs-site@live scs-site@clips scs-site@retention scs-site@status scs-site@upload

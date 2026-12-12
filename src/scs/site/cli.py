@@ -11,6 +11,7 @@ binary serves every store and every role and only the config path changes.
     label-export CONFIG --out FILE   review-queue clips as Label Studio tasks (+ FILE.xml labeling config)
     label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
     camera-config CONFIG [--apply]   compare cameras with the YAML over ONVIF; --apply pushes the differences
+    fetch-models                     download the pinned face-blur detector (sha256 checked)
     fleet FLEET_CONFIG               central monitor: alert on cameras down > 5 min, disks > 85 %
 
 Each `run` role is its own process (Docker service or systemd unit) so a crash in one never
@@ -132,6 +133,13 @@ def cmd_camera_config(a: argparse.Namespace) -> int:
     return int(not all(o.ok for o in outcomes))
 
 
+def cmd_fetch_models(_: argparse.Namespace) -> int:
+    from scs.site.blur import fetch_model
+
+    print(fetch_model())
+    return 0
+
+
 def cmd_fleet(a: argparse.Namespace) -> int:
     from scs.site.fleet import FleetConfig, run
 
@@ -187,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     cc.add_argument("--apply", action="store_true", help="write the differences, then re-read to verify")
     cc.add_argument("--camera", action="append", help="repeatable; default all with an onvif_host")
     cc.set_defaults(fn=cmd_camera_config)
+    sub.add_parser("fetch-models").set_defaults(fn=cmd_fetch_models)
     fl = sub.add_parser("fleet")
     fl.add_argument("config")
     fl.set_defaults(fn=cmd_fleet)
