@@ -287,3 +287,6 @@ dashboard:
 # planogram id -> SKUs on that shelf face, from the store's planogram sheet (ticket 2). Each manifest line
 # carries its zone's list as sku_candidates; validate flags zone planogram ids missing from a loaded sheet.
 planograms: {}
+# camera-config pushes each camera's profile main stream plus these over ONVIF (python -m scs.site camera-config).
+# Set ntp_server to the store's NTP source (e.g. the box's address) before running with --apply.
+camera_settings: {keyframe_s: 1.0}

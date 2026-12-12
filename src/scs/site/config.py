@@ -16,7 +16,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from scs.contracts import CameraInstall, CameraProfile, SiteConfig, Zone, ZoneType
+from scs.contracts import CameraInstall, CameraProfile, SiteConfig, StreamSpec, Zone, ZoneType
 
 PROFILES_DIR = Path(__file__).resolve().parents[3] / "configs" / "camera_profiles"
 
@@ -38,7 +38,8 @@ class StoreCamera(CameraInstall):
     record: bool = True  # continuous segments to disk (stream copy, no GPU)
     analytics: bool = True  # decode + detect + track on the GPU
     pose: bool = True  # zone-gated pose + shelf-interaction events (needs analytics)
-    onvif_host: str | None = None  # LAN address for ONVIF checks; credentials stay in env
+    onvif_host: str | None = None  # LAN address[:port] for ONVIF; credentials come from the RTSP URL env var
+    main_stream: StreamSpec | None = None  # pushed to the camera instead of the profile's main stream
 
     @model_validator(mode="after")
     def _zones(self) -> StoreCamera:
@@ -113,6 +114,14 @@ class Labeling(_Cfg):
         return self
 
 
+class CameraSettings(_Cfg):
+    """What cameras are set to over ONVIF (camconfig.py); resolution, fps and bitrate come from the camera's
+    profile or its `main_stream` override, so the YAML stays the single source of truth."""
+
+    keyframe_s: float = Field(default=1.0, gt=0, le=5)  # I-frame interval; the clip cutter assumes 1 s
+    ntp_server: str | None = Field(default=None, pattern=r"^[A-Za-z0-9.-]+$")  # None: NTP unmanaged
+
+
 class Upload(_Cfg):
     backend: Literal["off", "local", "s3"] = "off"  # where clips + manifests go (upload.py); never segments
     target: str = ""  # local: directory path; s3: bucket name (credentials come from the env file)
@@ -146,6 +155,7 @@ class StoreConfig(SiteConfig):
     dashboard: Dashboard = Dashboard()
     labeling: Labeling = Labeling()
     upload: Upload = Upload()
+    camera_settings: CameraSettings = CameraSettings()
     planograms: dict[str, list[str]] = Field(default_factory=dict)  # planogram id -> SKUs on that shelf face
 
     @model_validator(mode="after")

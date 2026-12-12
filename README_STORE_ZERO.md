@@ -43,10 +43,11 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `onboard.py` | ONVIF WS-Discovery, RTSP port scan, stream health vs camera profile, zone preview images |
 | `status.py` | Status page and health endpoint |
 | `upload.py` | Resumable, checksum-verified upload of clips + manifests (never segments) to S3-compatible or a directory |
+| `camconfig.py` | Read cameras' resolution/fps/bitrate/GOP/NTP over ONVIF, push only the differences, verify by re-reading; drift shown in `/api/status` |
 | `clock.py` | chrony NTP offset and per-camera ONVIF clock drift for `status`; unhealthy above 1 s |
 | `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
 | `fleet.py` | Central monitor over the VPN: alerts on a camera or store down > 5 min, disk > 85 % (`configs/fleet.example.yaml`) |
-| `cli.py` | `validate, discover, health, preview, budget, sweep, label-export, label-import, fleet, run <role>` |
+| `cli.py` | `validate, discover, health, preview, budget, sweep, label-export, label-import, camera-config, fleet, run <role>` |
 
 ### Data layout (`/srv/scs/<store-id>/`)
 
@@ -109,6 +110,10 @@ audio off, and a dedicated low-privilege RTSP user.
 3. **Find and check cameras** (inside the image: `docker compose -f deploy/store/compose.yaml run --rm live <cmd>`,
    or with `python -m scs.site` from a venv):
    - `discover --cidr 10.20.0.0/24` lists ONVIF cameras and open RTSP ports.
+   - `camera-config configs/stores/store-zero.yaml` compares every camera with the YAML (profile main stream,
+     `camera_settings.keyframe_s`, `camera_settings.ntp_server`) over ONVIF; add `--apply` to push only the
+     differences and verify by re-reading (idempotent). Cameras need ONVIF on, and `onvif_host` may carry the port
+     (`10.20.0.101:8000` on Reolinks); the login is the user:password of the camera's RTSP URL.
    - `health configs/stores/store-zero.yaml --seconds 10` checks codec, resolution, fps, keyframe interval and time to
      first frame against each camera profile; credentials are redacted in all output.
 4. **Draw zones.** The polygons in `store-zero.yaml` are placeholders. Run

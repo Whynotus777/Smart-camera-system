@@ -85,17 +85,17 @@ def issues(clock: dict[str, Any] | None) -> list[str]:
     return out
 
 
-class ClockWatch:
-    """Re-measures every `interval_s` on a daemon thread; `latest` is what the status page shows."""
+class Poller:
+    """Runs `measure` every `interval_s` on a daemon thread; `latest` is its newest result (None before)."""
 
-    def __init__(self, cfg: StoreConfig, interval_s: float = 60.0, run: Callable[..., Any] = subprocess.run):
-        self.cfg, self.interval_s, self.run = cfg, interval_s, run
+    def __init__(self, measure: Callable[[], dict[str, Any]], interval_s: float):
+        self.measure, self.interval_s = measure, interval_s
         self.latest: dict[str, Any] | None = None
 
-    def start(self, stop: threading.Event) -> ClockWatch:
+    def start(self, stop: threading.Event) -> Poller:
         def loop() -> None:
             while not stop.is_set():
-                self.latest = measure(self.cfg, self.run)
+                self.latest = self.measure()
                 stop.wait(self.interval_s)
 
         threading.Thread(target=loop, daemon=True).start()

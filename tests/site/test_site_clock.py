@@ -5,13 +5,11 @@ from __future__ import annotations
 
 import json
 import subprocess
-import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fake_onvif import FakeCamera
 from test_site_status import fresh_store
 
 from scs.site import clock
@@ -23,34 +21,6 @@ TRACKING = "A9FEA97B,169.254.169.123,4,1797000000.1,{off},1e-4,2e-4,-12.3,1e-3,0
 
 def chronyc(off: float = 0.0004, leap: str = "Normal") -> Any:
     return lambda *_a, **_k: SimpleNamespace(stdout=TRACKING.format(off=off, leap=leap))
-
-
-def onvif_reply(ts: float) -> bytes:
-    t = time.gmtime(ts)
-    return (f'<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema">'
-            f"<env:Body><tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime>"
-            f"<tt:Time><tt:Hour>{t.tm_hour}</tt:Hour><tt:Minute>{t.tm_min}</tt:Minute><tt:Second>{t.tm_sec}"
-            f"</tt:Second></tt:Time><tt:Date><tt:Year>{t.tm_year}</tt:Year><tt:Month>{t.tm_mon}</tt:Month>"
-            f"<tt:Day>{t.tm_mday}</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime>"
-            "</tds:GetSystemDateAndTimeResponse></env:Body></env:Envelope>").encode()
-
-
-def fake_camera(skew_s: float) -> ThreadingHTTPServer:
-    class H(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
-            self.rfile.read(int(self.headers["Content-Length"]))
-            body = onvif_reply(time.time() + skew_s)
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *_: Any) -> None:
-            pass
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
 
 
 def test_chrony_tracking_parse_and_absence():
@@ -66,11 +36,11 @@ def test_chrony_tracking_parse_and_absence():
 
 @pytest.mark.parametrize("skew,bad", [(0.0, False), (6.0, True)])
 def test_camera_drift_over_onvif(skew: float, bad: bool):
-    srv = fake_camera(skew)
+    cam = FakeCamera(skew)
     try:
-        drift = clock.camera_drift(f"127.0.0.1:{srv.server_port}")
+        drift = clock.camera_drift(cam.host)
     finally:
-        srv.shutdown()
+        cam.close()
     assert drift == pytest.approx(skew, abs=0.6)
     measured = {"ntp_offset_s": 0.0, "ntp_synced": True, "camera_drift_s": {"cam01": drift}}
     assert bool(clock.issues(measured)) is bad
@@ -79,14 +49,14 @@ def test_camera_drift_over_onvif(skew: float, bad: bool):
 
 def test_status_shows_clock_and_turns_unhealthy_above_1s(cfg: StoreConfig):
     fresh_store(cfg)
-    srv = fake_camera(0.0)
-    cfg = cfg.model_copy(update={"cameras": [cfg.cameras[0].model_copy(
-        update={"onvif_host": f"127.0.0.1:{srv.server_port}"}), cfg.cameras[1]]})
+    cam = FakeCamera()
+    cfg = cfg.model_copy(update={"cameras": [cfg.cameras[0].model_copy(update={"onvif_host": cam.host}),
+                                             cfg.cameras[1]]})
     try:
         good = clock.measure(cfg, chronyc(0.002))
         drifted = clock.measure(cfg, chronyc(1.5))
     finally:
-        srv.shutdown()
+        cam.close()
     s = collect(cfg, clock=good)
     assert s["healthy"] and s["clock"]["ntp_offset_s"] == 0.002
     assert s["cameras"][0]["clock_drift_s"] is not None
