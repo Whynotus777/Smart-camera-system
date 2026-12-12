@@ -14,7 +14,13 @@ keywords = ["rtsp://"]
 
 [[rules.allowlists]]
 description = "Fake credential URLs in tests/docs that demonstrate the guardrails"
-paths = ['''(^|/)tests/test_contracts\.py$''', '''(^|/)tasks/T01-hygiene-legacy\.md$''']
+paths = ['''(^|/)tests/test_contracts\.py$''', '''(^|/)tasks/T01-hygiene-legacy\.md$''',
+         '''(^|/)tests/site/test_site_(onboard|recorder)\.py$''']
+
+[[rules.allowlists]]
+description = "The store env template's placeholder password, which install.sh refuses to run with"
+regexTarget = "match"
+regexes = ['''^rtsp://scs:CHANGE_ME@$''']
 
 [[allowlists]]
 description = "Gitignored build artefacts and local envs (e.g. bytecode caches of the files above)"
