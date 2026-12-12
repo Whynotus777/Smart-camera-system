@@ -1,0 +1,11 @@
+# Fleet monitor (python -m scs.site fleet configs/fleet.example.yaml), run centrally, not on a store box.
+# Each store's status role must listen on its VPN address: set dashboard.host to the box's Tailscale IP.
+# Alerts also go to a Slack-compatible webhook when SCS_FLEET_WEBHOOK is set in the monitor's environment.
+stores:
+- store_id: store-zero
+  url: http://store-zero:8780  # Tailscale MagicDNS name of the Store Zero box
+down_after_s: 300
+disk_max_pct: 85
+poll_s: 30
+state_path: /var/lib/scs-fleet/state.json
+alert_log: /var/lib/scs-fleet/alerts.jsonl

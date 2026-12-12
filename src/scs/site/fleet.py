@@ -1,0 +1,131 @@
+"""Central fleet monitor: scrapes every store's /healthz and /api/status (over the VPN) and alerts once
+when a camera stays down past `down_after_s` (5 min), a store stays unreachable that long, or a
+disk passes `disk_max_pct`, then once more when it clears, so a dead camera is caught in minutes without
+paging on every blip.
+
+When each problem started and which alerts went out persist in a small JSON state file, so restarting
+the monitor neither re-pages nor forgets a camera that is already down. Alerts go to stdout, an
+append-only JSONL log and, if the env var named by `webhook_env` is set, a Slack-compatible webhook.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+Fetch = Callable[[str], tuple[int, dict]]  # url -> (http status, json body)
+
+
+class FleetStore(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    store_id: str
+    url: str  # status base URL on the VPN, e.g. http://store-zero.tailnet:8780
+
+
+class FleetConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    stores: list[FleetStore] = Field(min_length=1)
+    down_after_s: float = Field(default=300, gt=0)  # camera down or store unreachable this long -> alert
+    disk_max_pct: float = Field(default=85, gt=0, lt=100)
+    poll_s: float = Field(default=30, gt=0)
+    state_path: Path = Path("/var/lib/scs-fleet/state.json")
+    alert_log: Path = Path("/var/lib/scs-fleet/alerts.jsonl")
+    webhook_env: str = "SCS_FLEET_WEBHOOK"  # env var holding a Slack-compatible incoming webhook URL
+
+    @classmethod
+    def load(cls, path: str | Path) -> FleetConfig:
+        return cls.model_validate(yaml.safe_load(Path(path).read_text()))
+
+
+def http_json(url: str, timeout_s: float = 5.0) -> tuple[int, dict]:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout_s) as r:  # noqa: S310 (configured VPN URLs)
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:  # /healthz answers 503 with a JSON body when something is down
+        return e.code, json.load(e)
+
+
+def problems(cfg: FleetConfig, store: FleetStore, fetch: Fetch) -> dict[str, str]:
+    """What is wrong with one store right now: key -> description."""
+    try:
+        _, health = fetch(store.url + "/healthz")
+        _, status = fetch(store.url + "/api/status")
+    except (OSError, ValueError) as e:
+        return {"unreachable": f"status endpoint unreachable ({type(e).__name__})"}
+    out = {f"camera:{cam}": f"{cam} down" for cam in health.get("down", [])}
+    if (used := status.get("disk", {}).get("used_pct", 0)) > cfg.disk_max_pct:
+        out["disk"] = f"disk {used}% used (limit {cfg.disk_max_pct:g}%)"
+    return out
+
+
+class Monitor:
+    def __init__(self, cfg: FleetConfig, fetch: Fetch = http_json,
+                 send: Callable[[dict], None] | None = None):
+        self.cfg, self.fetch, self.send = cfg, fetch, send or self.deliver
+        st = json.loads(cfg.state_path.read_text()) if cfg.state_path.is_file() else {}
+        self.since: dict[str, float] = st.get("since", {})  # "<store>|<key>" -> first seen
+        self.alerted: set[str] = set(st.get("alerted", []))
+
+    def _due(self, key: str, now: float) -> bool:
+        return key.endswith("|disk") or now - self.since[key] >= self.cfg.down_after_s
+
+    def step(self, now: float | None = None) -> list[dict]:
+        """One scrape of every store; returns the alerts it sent."""
+        now = now or time.time()
+        sent = []
+        for store in self.cfg.stores:
+            current = {f"{store.store_id}|{k}": v for k, v in problems(self.cfg, store, self.fetch).items()}
+            for key, what in current.items():
+                self.since.setdefault(key, now)
+                if key not in self.alerted and self._due(key, now):
+                    mins = (now - self.since[key]) / 60
+                    sent.append({"ts": now, "store_id": store.store_id, "key": key.split("|", 1)[1],
+                                 "state": "firing", "text": f"🔴 {store.store_id}: {what} ({mins:.0f} min)"})
+                    self.alerted.add(key)
+            for key in [k for k in self.since if k.startswith(f"{store.store_id}|") and k not in current]:
+                if key in self.alerted:
+                    what = key.split("|", 1)[1]
+                    sent.append({"ts": now, "store_id": store.store_id, "key": what, "state": "resolved",
+                                 "text": f"✅ {store.store_id}: {what.removeprefix('camera:')} ok again"})
+                    self.alerted.discard(key)
+                del self.since[key]
+        for alert in sent:
+            self.send(alert)
+        self._save()
+        return sent
+
+    def _save(self) -> None:
+        p = self.cfg.state_path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"since": self.since, "alerted": sorted(self.alerted)}))
+        os.replace(tmp, p)
+
+    def deliver(self, alert: dict) -> None:
+        print(alert["text"], flush=True)
+        self.cfg.alert_log.parent.mkdir(parents=True, exist_ok=True)
+        with self.cfg.alert_log.open("a") as fh:
+            fh.write(json.dumps(alert, ensure_ascii=False) + "\n")
+        if hook := os.environ.get(self.cfg.webhook_env):
+            req = urllib.request.Request(hook, data=json.dumps({"text": alert["text"]}).encode(),  # noqa: S310
+                                         headers={"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(req, timeout=10).close()  # noqa: S310
+            except OSError as e:
+                print(f"[fleet] webhook failed: {type(e).__name__}", flush=True)  # the JSONL log still has it
+
+
+def run(cfg: FleetConfig, stop: threading.Event) -> None:
+    mon = Monitor(cfg)
+    while not stop.is_set():
+        mon.step()
+        stop.wait(cfg.poll_s)

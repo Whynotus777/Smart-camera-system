@@ -45,7 +45,8 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `upload.py` | Resumable, checksum-verified upload of clips + manifests (never segments) to S3-compatible or a directory |
 | `clock.py` | chrony NTP offset and per-camera ONVIF clock drift for `status`; unhealthy above 1 s |
 | `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
-| `cli.py` | `validate, discover, health, preview, budget, sweep, run <role>` |
+| `fleet.py` | Central monitor over the VPN: alerts on a camera or store down > 5 min, disk > 85 % (`configs/fleet.example.yaml`) |
+| `cli.py` | `validate, discover, health, preview, budget, sweep, label-export, label-import, fleet, run <role>` |
 
 ### Data layout (`/srv/scs/<store-id>/`)
 
@@ -122,7 +123,7 @@ audio off, and a dedicated low-privilege RTSP user.
 6. **Verify:** `ssh -L 8780:127.0.0.1:8780 <box>`, open http://127.0.0.1:8780. Every camera should show a fresh
    segment and decode fps near 15; walk an aisle and reach into a shelf: a pickup candidate appears within
    seconds, its clip 60–70 s later (waits for the segment to close). `curl -f 127.0.0.1:8780/healthz` is the
-   probe to wire into fleet monitoring.
+   probe the fleet monitor scrapes (`python -m scs.site fleet configs/fleet.example.yaml`, over Tailscale).
 
 Operations: `docker compose -f deploy/store/compose.yaml logs -f live` (or `journalctl -u scs-site@live`);
 manual retention pass: `sweep configs/stores/store-zero.yaml`. Retention and watermarks are in the YAML.

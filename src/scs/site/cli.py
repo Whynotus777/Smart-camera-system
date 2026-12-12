@@ -10,6 +10,7 @@ binary serves every store and every role and only the config path changes.
     sweep CONFIG                     one retention pass now
     label-export CONFIG --out FILE   review-queue clips as Label Studio tasks (+ FILE.xml labeling config)
     label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
+    fleet FLEET_CONFIG               central monitor: alert on cameras down > 5 min, disks > 85 %
 
 Each `run` role is its own process (Docker service or systemd unit) so a crash in one never
 stops recording. SIGTERM/SIGINT set a stop event; every role exits cleanly from it.
@@ -118,6 +119,16 @@ def cmd_label_import(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fleet(a: argparse.Namespace) -> int:
+    from scs.site.fleet import FleetConfig, run
+
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    run(FleetConfig.load(a.config), stop)
+    return 0
+
+
 def cmd_run(a: argparse.Namespace) -> int:
     import importlib
 
@@ -158,6 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     li.add_argument("config")
     li.add_argument("export")
     li.set_defaults(fn=cmd_label_import)
+    fl = sub.add_parser("fleet")
+    fl.add_argument("config")
+    fl.set_defaults(fn=cmd_fleet)
     r = sub.add_parser("run")
     r.add_argument("role", choices=list(ROLES))
     r.add_argument("config")
