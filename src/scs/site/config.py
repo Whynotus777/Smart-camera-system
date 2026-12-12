@@ -75,6 +75,7 @@ class Privacy(_Cfg):
     audio: Literal[False] = False  # hard rule: the recorder maps video only (-an)
     face_recognition: Literal[False] = False  # hard rule: no identification, no biometric templates
     blur_faces_on_export: bool = True  # pixelate faces in exported training clips
+    blur_min_recall: float = Field(default=0.0, ge=0, le=1)  # CI gate: blur-stage face recall (blur_eval.py)
 
 
 class Interaction(_Cfg):

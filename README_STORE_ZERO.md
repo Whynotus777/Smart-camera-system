@@ -39,6 +39,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `labeling.py` | Auto-label every clip, route uncertain/safety/audit clips to the review queue, Label Studio round trip |
 | `clips.py` | Keyframe-exact stream-copy clip cuts and the labeling manifest |
 | `blur.py` | Detection-only face pixelation (OpenCV Haar), boxes held across missed frames |
+| `blur_eval.py` | Face-blur recall on a public labeled set (Open Images), gated in CI by `privacy.blur_min_recall` |
 | `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
 | `onboard.py` | ONVIF WS-Discovery, RTSP port scan, stream health vs camera profile, zone preview images |
 | `status.py` | Status page and health endpoint |
@@ -171,9 +172,11 @@ Each ticket is independent, sized for one agent, with the done-check stated.
 4. **Measure the GPU budget on the store box.** Run `scs.ingest.bench` (12 streams, NVDEC) and the live role
    under load; record NVDEC %, GPU util, VRAM, end-to-end latency. Replace the estimates in section 2 and the
    constants in `budget.py`. Done: measured table committed; 4070 decision made.
-5. **Face blur recall.** Haar misses small, angled and overhead faces. Measure recall on 200 exported frames;
-   if < 0.95, swap the detector inside `blur.py` for a stronger detection-only model (no embeddings, no
-   identification). Done: recall number, blur still detection-only.
+5. **Face blur recall.** Harness done: `python -m scs.site.blur_eval fetch` then `score` measures what the blur
+   stage hides on 200 Open Images photos; CI fails below `privacy.blur_min_recall`. Haar baseline: **0.609** of
+   faces >= 32 px (195/320), 0.575 at all sizes, 1.9 stray boxes per image. Still open, target 0.95: swap the
+   detector inside `blur.py` for a stronger detection-only model (no embeddings, no identification), raise the gate,
+   and repeat on 200 frames exported from the store's own cameras (overhead views differ from these photos).
 6. **Auto-labeling with human review by exception.** The model labels every clip and confident labels go
    straight into training data. Only uncertain clips (below `labeling.auto_accept_min_conf`), safety clips
    (`labeling.human_review_types`, always, at any confidence) and a non-blocking audit sample

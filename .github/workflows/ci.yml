@@ -14,7 +14,13 @@ jobs:
       - run: uv sync --frozen --extra dev --extra perception --extra upload  # exact versions from uv.lock
       - run: uv run --frozen ruff check src tests
       - run: uv run --frozen mypy src/scs/contracts.py src/scs/bus.py src/scs/geometry.py src/scs/*/base.py src/scs/site
+      - uses: actions/cache@v4  # Open Images face-recall set for the blur gate, fetched by script, not committed
+        with:
+          path: data/face_eval
+          key: face-eval-${{ hashFiles('src/scs/site/blur_eval.py') }}
+      - run: uv run --frozen python -m scs.site.blur_eval fetch
       - run: uv run --frozen pytest -m "not gpu and not data and not slow"
+        env: {SCS_REQUIRE_FACE_EVAL: "1"}  # a missing eval set fails the blur gate instead of skipping it
       - name: secret scan
         uses: gitleaks/gitleaks-action@v2
         env:

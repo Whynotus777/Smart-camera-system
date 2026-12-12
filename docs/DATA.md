@@ -40,6 +40,7 @@ Converters output the canonical format below (T09 owns).
 | `merl_shopping` | Overhead cam, mock grocery | 106 × ~2 min | Video; reach/retract/hand-in-shelf/inspect labels | **Check MERL license page** | R&D until checked | Shelf-interaction detector (hand-in-shelf) from an overhead view |
 | `ucf_crime` | Surveillance clips incl. "Shoplifting" | ~50 shoplifting videos | Video, weak labels | Research use | R&D (eval only) | Hard negatives/positives for VLM verifier eval |
 | `coco_kp` | COCO keypoints | 250k people | Images | Annotations CC-BY-4.0; images various Flickr licenses | prod (weights) | Pose pretraining standard |
+| `openimages_faces` | Open Images validation, Human-face boxes on CC BY 2.0 images (no group-of or depiction boxes) | 200 images, ~355 faces | Images + face boxes | Annotations CC BY 4.0; images CC BY 2.0 (per-image author in `data/face_eval/index.json`) | eval only, never committed or trained on | Face-blur recall gate (`scs.site.blur_eval`); detection boxes only, no identities |
 | `ntu_rgbd` | 120 actions, lab | 114k clips | Video/skeleton | **Non-commercial** | R&D only; never ship weights trained on it | Skeleton action pretraining experiments |
 
 ### Local copies (T14 data factory)
@@ -54,6 +55,7 @@ how it was verified. Attribution text for CC-BY sources is in each manifest.
 | `meva` | `fetch meva --indoor --max-gb 150` | 10 indoor cameras (G326, G329, G331, G508, G299, G330, G419, G420, G421, G423): all 919 clips with Kitware activity annotations + 477 unannotated continuous clips; 1,396 × 5 min ≈ 116 h, 150 GB; S3 ETag (MD5) verified. Annotations: meva-data-repo @ `421841a` (sets `kitware`, `kitware-meva-training`). Only **5** `person_steals_object` events exist in all of MEVA (all indoor). **Resolution is per camera, not uniform:** G331, G299, G330 are 1920×1080; G326, G329, G508, G419, G420, G421, G423 are **1920×1072** (all H.264, 30 fps). Per-file `video` properties are in the manifest. |
 | `smartspaces` | `fetch smartspaces` | Retail scenes 071–080, 350 files, 34.3 GB, sha256 verified against HF LFS. **Fully labelled:** each scene has `ground_truth.txt` (MOT-style `camera obj frame x y w h xw yw`, `frame` = 0-based video frame index) + 2025-format JSON on all 16 cameras (verified: boxes overlaid on video align). ~24k frames (~13 min @ 30 fps) and 31–34 people per scene. |
 | `coco_kp` | `fetch coco_kp` | val2017 images + `person_keypoints_val2017.json` (1.07 GB); size-verified (COCO publishes no checksums). |
+| `openimages_faces` | `python -m scs.site.blur_eval fetch` | 200 images into `data/face_eval/` (~53 MB), sha256 per image in `index.json`. CI fetches it itself. |
 | `poselift` | `fetch poselift` | Google Drive folder via `gdown`; sha256 recorded (Drive publishes none). |
 
 Approval status per item lives in this table and covers code, data, weights, and assets

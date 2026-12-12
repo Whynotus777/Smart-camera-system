@@ -51,13 +51,18 @@ class HaarFaces:
         return boxes
 
 
+def padded(box: Box, pad: float, shape: tuple[int, ...]) -> tuple[int, int, int, int]:
+    """The (x0, y0, x1, y1) a detection is pixelated over: the box grown by `pad` and clipped to the frame."""
+    x, y, w, h = box
+    return (max(0, x - int(w * pad)), max(0, y - int(h * pad)),
+            min(shape[1], x + w + int(w * pad)), min(shape[0], y + h + int(h * pad)))
+
+
 def pixelate(img: np.ndarray, box: Box, pad: float, cells: int = 8) -> None:
     """Replace a padded box with a mosaic `cells` blocks wide, in place."""
     import cv2
 
-    x, y, w, h = box
-    x0, y0 = max(0, x - int(w * pad)), max(0, y - int(h * pad))
-    x1, y1 = min(img.shape[1], x + w + int(w * pad)), min(img.shape[0], y + h + int(h * pad))
+    x0, y0, x1, y1 = padded(box, pad, img.shape)
     if x1 - x0 < 2 or y1 - y0 < 2:
         return
     roi = img[y0:y1, x0:x1]

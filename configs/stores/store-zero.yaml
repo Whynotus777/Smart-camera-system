@@ -256,6 +256,10 @@ privacy:
   audio: false
   face_recognition: false
   blur_faces_on_export: true
+  # CI gate on face recall of the blur stage (python -m scs.site.blur_eval score). Measured: Haar baseline
+  # 0.609 on 320 Open Images faces >= 32 px. The target is 0.95 (README_STORE_ZERO.md ticket 5): raise this as
+  # the detector improves, never lower it.
+  blur_min_recall: 0.60
 interaction:
   zone_types:
   - shelf
