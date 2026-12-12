@@ -3,9 +3,10 @@
 ARG BASE=nvcr.io/nvidia/pytorch:25.03-py3
 FROM ${BASE}
 
-# ffmpeg records and cuts clips; GStreamer + nvcodec gives the live role NVDEC decode (scs.ingest.gst).
+# ffmpeg records and cuts clips; GStreamer + nvcodec gives the live role NVDEC decode (scs.ingest.gst);
+# chronyc lets status read the host chronyd's NTP offset over host networking (scs.site.clock).
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ffmpeg python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-tools \
+        chrony ffmpeg python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-tools \
         gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
     && rm -rf /var/lib/apt/lists/*
 

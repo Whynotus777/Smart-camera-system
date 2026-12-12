@@ -21,7 +21,7 @@ per camera; retention auto-deletes; exported clips are face-pixelated by default
                                                      -> events + clip jobs in db/events.sqlite, state/live.json
           clips      clip jobs -> cut from segments (no re-encode) -> optional face pixelation -> clips/ + manifests/
           retention  every 5 min: delete by age, evict oldest footage above the disk watermark
-          status     http://127.0.0.1:8780  (/  HTML, /api/status JSON, /healthz 200/503)
+          status     http://127.0.0.1:8780  (/  HTML, /api/status JSON, /healthz 200/503, 503 on a clock > 1 s off)
 ```
 
 One image, one config, five role processes (`python -m scs.site run <role> <config>`). They share nothing
@@ -41,6 +41,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
 | `onboard.py` | ONVIF WS-Discovery, RTSP port scan, stream health vs camera profile, zone preview images |
 | `status.py` | Status page and health endpoint |
+| `clock.py` | chrony NTP offset and per-camera ONVIF clock drift for `status`; unhealthy above 1 s |
 | `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
 | `cli.py` | `validate, discover, health, preview, budget, sweep, run <role>` |
 
