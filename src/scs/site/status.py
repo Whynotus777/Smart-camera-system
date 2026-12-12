@@ -1,0 +1,134 @@
+"""Local status endpoint and one-page dashboard (stream health, disk, events per hour) built only from
+what the other roles already write, so watching a store never adds load to recording or inference.
+
+Segment ages come from disk, inference health from the live role's atomic snapshot and counts from
+the event log, so this role can crash or restart without touching anything else. `GET /healthz`
+answers 503 when any camera is stale or the live snapshot is old, so Docker, systemd or a fleet
+monitor can alert on one URL per store.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import shutil
+import threading
+import time
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from scs.site.config import StoreConfig
+from scs.site.eventlog import EventLog
+from scs.site.recorder import newest_age
+
+STALE_S = 30.0  # a camera whose newest segment or decoded frame is older than this is down
+LIVE_STALE_S = 30.0  # the live role rewrites its snapshot every 5 s
+
+
+def collect(cfg: StoreConfig, now: float | None = None) -> dict[str, Any]:
+    now = now or time.time()
+    root = cfg.store_dir
+    try:
+        live = json.loads((root / "state" / "live.json").read_text())
+    except (OSError, ValueError):
+        live = {}
+    live_age = now - live["ts"] if "ts" in live else None
+    log = EventLog(root / "db" / "events.sqlite")
+    try:
+        per_cam, per_hour, clips = log.per_camera(now - 3600), log.per_hour(now - 86400), log.clip_counts()
+    finally:
+        log.close()
+    cams = []
+    for c in cfg.cameras:
+        age = newest_age(root, c.camera_id, now) if c.record else None
+        ing = live.get("cameras", {}).get(c.camera_id, {}).get("ingest", {})
+        live_ok = not c.analytics or (live_age is not None and live_age < LIVE_STALE_S
+                                      and ing.get("fresh_frame_age_s", STALE_S) < STALE_S)
+        rec_ok = not c.record or (age is not None and age < STALE_S)
+        cams.append({"camera_id": c.camera_id, "role": c.role, "ok": rec_ok and live_ok,
+                     "recording_age_s": None if age is None else round(age, 1), "decode_fps": ing.get("fps"),
+                     "reconnects": ing.get("reconnects"), "events_1h": per_cam.get(c.camera_id, {})})
+    disk = shutil.disk_usage(root if root.exists() else root.anchor)
+    return {"store_id": cfg.site_id, "ts": now, "healthy": all(c["ok"] for c in cams),
+            "live_snapshot_age_s": None if live_age is None else round(live_age, 1),
+            "disk": {"used_pct": round(100 * disk.used / disk.total, 1), "free_gb": round(disk.free / 1e9, 1),
+                     "evict_above_pct": cfg.retention.disk_high_pct},
+            "cameras": cams, "clips": clips, "events_per_hour": per_hour}
+
+
+def _counts(d: dict[str, int]) -> str:
+    return html.escape(", ".join(f"{k} {v}" for k, v in sorted(d.items())))
+
+
+def render(s: dict[str, Any]) -> str:
+    esc = html.escape
+    rows = "".join(
+        f"<tr class={'ok' if c['ok'] else 'bad'}><td>{esc(c['camera_id'])}</td><td>{esc(c['role'])}</td>"
+        f"<td>{'up' if c['ok'] else 'DOWN'}</td><td>{c['recording_age_s']}</td><td>{c['decode_fps']}</td>"
+        f"<td>{c['reconnects']}</td><td>{_counts(c['events_1h'])}</td></tr>" for c in s["cameras"])
+    hours: dict[int, dict[str, int]] = {}
+    for r in s["events_per_hour"]:
+        hours.setdefault(r["hour"], {})[r["type"]] = r["count"]
+    hrows = "".join(f"<tr><td>{time.strftime('%m-%d %H:00', time.localtime(h))}</td><td>{_counts(t)}</td>"
+                    "</tr>" for h, t in sorted(hours.items(), reverse=True))
+    d = s["disk"]
+    return ("<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=10>"
+            f"<title>{esc(s['store_id'])}</title><style>body{{font:14px system-ui;margin:2em}}"
+            "td,th{padding:4px 10px;text-align:left}.bad{background:#fdd}.ok{background:#efe}</style>"
+            f"<h1>{esc(s['store_id'])}: {'healthy' if s['healthy'] else 'ATTENTION'}</h1>"
+            f"<p>Disk {d['used_pct']}% used, {d['free_gb']} GB free (oldest footage evicted above "
+            f"{d['evict_above_pct']}%). Live snapshot age: {s['live_snapshot_age_s']} s. "
+            f"Clips: {_counts(s['clips'])}</p>"
+            "<table><tr><th>camera</th><th>role</th><th>state</th><th>rec age s</th><th>decode fps</th>"
+            f"<th>reconnects</th><th>events (1 h)</th></tr>{rows}</table>"
+            f"<h2>Events per hour (24 h)</h2><table>{hrows}</table>")
+
+
+def make_handler(cfg: StoreConfig) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 (http.server API)
+            path = self.path.split("?", 1)[0]
+            if path not in ("/", "/api/status", "/healthz"):
+                self.send_error(404)
+                return
+            s = collect(cfg)
+            code, ctype, body = 200, "application/json", json.dumps(s)
+            if path == "/healthz":
+                code = 200 if s["healthy"] else 503
+                down = [c["camera_id"] for c in s["cameras"] if not c["ok"]]
+                body = json.dumps({"healthy": s["healthy"], "down": down})
+            elif path == "/":
+                ctype, body = "text/html; charset=utf-8", render(s)
+            data = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    return Handler
+
+
+def serve(cfg: StoreConfig, stop: threading.Event, port: int | None = None) -> ThreadingHTTPServer:
+    """Start the status server on a daemon thread; it shuts down when `stop` is set."""
+    addr = (cfg.dashboard.host, cfg.dashboard.port if port is None else port)
+    srv = ThreadingHTTPServer(addr, make_handler(cfg))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def stopper() -> None:
+        stop.wait()
+        srv.shutdown()
+
+    threading.Thread(target=stopper, daemon=True).start()
+    return srv
+
+
+def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = print) -> None:
+    """The `status` role."""
+    srv = serve(cfg, stop)
+    say(f"[status] http://{cfg.dashboard.host}:{srv.server_port}/")
+    stop.wait()

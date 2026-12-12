@@ -1,0 +1,128 @@
+"""Event clip export and the labeling manifest: cuts each pickup candidate out of recorded segments
+without re-encoding, blurs if configured, and logs one self-contained JSONL line per clip.
+
+Clips are cut by stream copy from the concatenated overlapping segments; the input-side seek snaps
+the start to the keyframe at or before t0, so the pre-roll is always complete, and the true start
+is recovered from the output's probed duration. A manifest line carries everything a labeler needs
+to name the SKU without the event DB: store, camera, zone, aisle, planogram, anonymous track id and
+event offsets into the clip. Readers dedupe by clip_id, so a crash between writing the line and
+marking the job done only causes a harmless duplicate.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from collections.abc import Callable, Iterable
+from pathlib import Path
+
+from scs.app.evidence import atomic_ffmpeg
+from scs.contracts import Event
+from scs.site.blur import FaceBlurrer, blur_video, video_stream
+from scs.site.config import StoreConfig
+from scs.site.eventlog import EventLog
+from scs.site.recorder import Segment, segments_between
+
+MANIFEST_SCHEMA = "scs.site.manifest/1"
+FOOTAGE_GRACE_S = 5.0  # wait this long past a segment's nominal end for ffmpeg to close it
+
+
+def cut_clip(segs: list[Segment], t0: float, t1: float, out: Path) -> tuple[float, float]:
+    """Stream-copy [t0, t1] from contiguous segments into an MP4; returns the (start, end) it covers."""
+    if not segs:
+        raise FileNotFoundError("no recorded footage in the clip window")
+    start, end = max(t0, segs[0].t0), min(t1, segs[-1].t1)
+    lst = out.with_name(f".{out.stem}.{os.getpid()}.txt")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    lst.write_text("".join(f"file '{s.path.resolve()}'\n" for s in segs))
+    hevc = video_stream(segs[0].path)["codec_name"] == "hevc"
+    tag = ["-tag:v", "hvc1"] if hevc else []  # the HEVC tag browsers can play
+    try:
+        atomic_ffmpeg(["-f", "concat", "-safe", "0", "-ss", f"{start - segs[0].t0:.3f}", "-i", str(lst),
+                       "-t", f"{end - start:.3f}", *"-map 0:v:0 -an -c copy".split(), *tag,
+                       *"-avoid_negative_ts make_zero -movflags +faststart".split()], out)
+    finally:
+        lst.unlink(missing_ok=True)
+    dur = video_stream(out)["duration"]
+    return (end - dur if dur > 0 else start), end
+
+
+def clip_path(store_dir: Path, e: Event) -> Path:
+    day = time.strftime("%Y%m%d", time.gmtime(e.ts))
+    return store_dir / "clips" / day / f"{e.camera_id}_{e.event_id}.mp4"
+
+
+def manifest_path(store_dir: Path, ts: float) -> Path:
+    return store_dir / "manifests" / f"{time.strftime('%Y-%m-%d', time.gmtime(ts))}.jsonl"
+
+
+def manifest_record(cfg: StoreConfig, e: Event, clip: Path, t0: float, t1: float, blurred: bool) -> dict:
+    cam = cfg.camera(e.camera_id)
+    zone = next((z for z in cam.zones if z.id == e.zone_id), None)
+    t_end = float(e.data.get("t_end", e.ts))
+    return {
+        "schema": MANIFEST_SCHEMA, "clip_id": e.event_id, "store_id": cfg.site_id, "camera_id": e.camera_id,
+        "camera_role": cam.role, "zone_id": e.zone_id, "zone_type": zone.type.value if zone else None,
+        "aisle": zone.aisle if zone else None, "planogram": zone.planogram if zone else None,
+        "track_id": e.track_id, "event_type": e.type.value, "kind": e.data.get("kind"),
+        "hands": e.data.get("hands", []), "confidence": e.confidence, "t_event": e.ts, "t_end": t_end,
+        "clip": str(clip.relative_to(cfg.store_dir)), "clip_t0": t0, "clip_t1": t1,
+        "event_offset_s": round(e.ts - t0, 3), "end_offset_s": round(t_end - t0, 3), "face_blurred": blurred,
+        "label": {"action": None, "sku": None, "labeler": None},  # filled in by the labeling tool
+    }
+
+
+def append_manifest(path: Path, rec: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as fh:
+        fh.write(json.dumps(rec, sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def read_manifest(paths: Iterable[Path]) -> list[dict]:
+    """Manifest records across files, one per clip_id (the last line wins)."""
+    recs: dict[str, dict] = {}
+    for p in sorted(paths):
+        for line in p.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                recs[r["clip_id"]] = r
+    return list(recs.values())
+
+
+def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str], None] = print,
+                blurrer: Callable[[], FaceBlurrer] = FaceBlurrer, max_attempts: int = 5) -> int:
+    """Export every clip whose post-roll is on disk; returns how many were written."""
+    done = 0
+    for job in log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts):
+        log.clip_attempt(job.event_id)
+        e = log.event(job.event_id)
+        out = clip_path(cfg.store_dir, e)
+        blur = cfg.privacy.blur_faces_on_export
+        try:
+            segs = segments_between(cfg.store_dir, job.camera_id, cfg.recording.segment_s, job.t0, job.t1)
+            t0, t1 = cut_clip(segs, job.t0, job.t1, out)
+            if blur:
+                blur_video(out, out, blurrer())
+            append_manifest(manifest_path(cfg.store_dir, e.ts), manifest_record(cfg, e, out, t0, t1, blur))
+            log.clip_done(job.event_id, out)
+            done += 1
+        except Exception as ex:  # noqa: BLE001 (one bad clip must not stop the queue)
+            out.unlink(missing_ok=True)  # never leave an unblurred cut behind
+            final = job.attempts + 1 >= max_attempts
+            log.clip_failed(job.event_id, f"{type(ex).__name__}: {ex}", final)
+            say(f"[clips] {job.event_id} {'failed' if final else 'will retry'}: {ex}")
+    return done
+
+
+def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = print,
+        poll_s: float = 5.0) -> None:
+    """The `clips` role: export due clips until `stop`."""
+    log = EventLog(cfg.store_dir / "db" / "events.sqlite")
+    while not stop.is_set():
+        if n := process_due(cfg, log, time.time(), say):
+            say(f"[clips] exported {n}")
+        stop.wait(poll_s)

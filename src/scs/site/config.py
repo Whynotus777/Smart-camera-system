@@ -1,0 +1,154 @@
+"""Per-store configuration, validated once, so 50 stores are 50 YAML files and not 50 code forks.
+
+It extends the frozen contracts (`SiteConfig`, `CameraInstall`, `Zone`) by subclassing, so pose
+gating, geometry and eval accept these objects unchanged. Secrets never live here: cameras name
+the env vars that hold their RTSP URLs (contracts convention). Privacy rules that must never be
+switched on (audio, face recognition) are typed `Literal[False]`, so a config that tries fails
+validation instead of silently recording.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from scs.contracts import CameraInstall, CameraProfile, SiteConfig, Zone, ZoneType
+
+PROFILES_DIR = Path(__file__).resolve().parents[3] / "configs" / "camera_profiles"
+
+
+class _Cfg(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class StoreZone(Zone):
+    """A zone plus its place in the store, so a pickup event joins to the planogram's SKU list."""
+
+    aisle: str | None = None
+    planogram: str | None = None  # shelf/bay id in the store planogram, e.g. "A3-L"
+
+
+class StoreCamera(CameraInstall):
+    zones: list[StoreZone] = Field(default_factory=list)  # type: ignore[assignment]
+    role: Literal["overhead", "shelf", "entrance", "checkout"] = "overhead"
+    record: bool = True  # continuous segments to disk (stream copy, no GPU)
+    analytics: bool = True  # decode + detect + track on the GPU
+    pose: bool = True  # zone-gated pose + shelf-interaction events (needs analytics)
+    onvif_host: str | None = None  # LAN address for ONVIF checks; credentials stay in env
+
+    @model_validator(mode="after")
+    def _zones(self) -> StoreCamera:
+        ids = [z.id for z in self.zones]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"{self.camera_id}: zone ids must be unique per camera")
+        if self.pose and not self.analytics:
+            raise ValueError(f"{self.camera_id}: pose needs analytics")
+        return self
+
+
+class Recording(_Cfg):
+    segment_s: int = Field(default=60, ge=2, le=600)
+    rtsp_transport: Literal["tcp", "udp"] = "tcp"
+    stream: Literal["main", "sub"] = "main"
+
+
+class Retention(_Cfg):
+    segments_hours: float = Field(default=72, gt=0)  # raw continuous footage
+    clips_days: float = Field(default=30, gt=0)  # event clips + their manifest files
+    events_days: float = Field(default=90, gt=0)  # event rows (no pixels)
+    disk_high_pct: float = Field(default=85, gt=0, lt=100)  # start evicting oldest footage
+    disk_low_pct: float = Field(default=75, gt=0, lt=100)  # stop evicting
+
+    @model_validator(mode="after")
+    def _watermarks(self) -> Retention:
+        if self.disk_low_pct >= self.disk_high_pct:
+            raise ValueError("disk_low_pct must be below disk_high_pct")
+        return self
+
+
+class Privacy(_Cfg):
+    audio: Literal[False] = False  # hard rule: the recorder maps video only (-an)
+    face_recognition: Literal[False] = False  # hard rule: no identification, no biometric templates
+    blur_faces_on_export: bool = True  # pixelate faces in exported training clips
+
+
+class Interaction(_Cfg):
+    zone_types: list[ZoneType] = Field(default_factory=lambda: [ZoneType.SHELF, ZoneType.HIGH_VALUE])
+    wrist_min_conf: float = Field(default=0.3, ge=0, le=1)
+    hand_extend: float = Field(default=0.25, ge=0, le=1)  # hand = wrist + k * (wrist - elbow)
+    enter_frames: int = Field(default=2, ge=1)  # consecutive frames inside to open an interaction
+    exit_frames: int = Field(default=3, ge=1)  # consecutive frames outside to close it
+    max_s: float = Field(default=30, gt=0)  # force-close (a stocker leaning on a shelf)
+    pre_roll_s: float = Field(default=4, ge=0)
+    post_roll_s: float = Field(default=4, ge=0)
+
+
+class Inference(_Cfg):
+    detector: str = "dfine"  # scs.perception.detect.make_detector name
+    detector_kwargs: dict[str, Any] = Field(default_factory=dict)
+    tracker: Literal["bytetrack", "appearance"] = "appearance"
+    pose_backend: str = "scs.perception.pose_rtmpose:RTMPoseTRT"  # module:Class implementing PoseBackend
+    pose_kwargs: dict[str, Any] = Field(default_factory=dict)
+    detect_fps: float = Field(default=10, gt=0)
+    max_batch: int = Field(default=16, ge=1)
+    batch_deadline_s: float = Field(default=0.02, gt=0)
+    decode: Literal["auto", "nvdec", "software"] = "auto"
+    people_per_camera: float = Field(default=3, ge=0)  # planning figure for the GPU budget only
+
+
+class Dashboard(_Cfg):
+    host: str = "127.0.0.1"  # local only; reach it over SSH, or bind 0.0.0.0 on a closed VLAN
+    port: int = Field(default=8780, ge=1, le=65535)
+
+
+class StoreConfig(SiteConfig):
+    site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
+    cameras: list[StoreCamera] = Field(min_length=1)  # type: ignore[assignment]
+    data_root: Path = Path("/srv/scs")
+    gpu: str = "rtx4090"  # key in scs.site.budget.GPUS
+    recording: Recording = Recording()
+    retention: Retention = Retention()
+    privacy: Privacy = Privacy()
+    interaction: Interaction = Interaction()
+    inference: Inference = Inference()
+    dashboard: Dashboard = Dashboard()
+
+    @model_validator(mode="after")
+    def _unique_env(self) -> StoreConfig:
+        envs = [c.rtsp_main_env for c in self.cameras]
+        if len(envs) != len(set(envs)):
+            raise ValueError("each camera needs its own rtsp_main_env")
+        return self
+
+    @property
+    def store_dir(self) -> Path:
+        return self.data_root / self.site_id
+
+    def camera(self, camera_id: str) -> StoreCamera:
+        for c in self.cameras:
+            if c.camera_id == camera_id:
+                return c
+        raise KeyError(camera_id)
+
+    def profile(self, camera: StoreCamera, profiles_dir: Path = PROFILES_DIR) -> CameraProfile:
+        return CameraProfile.from_yaml(profiles_dir / f"{camera.profile_id}.yaml")
+
+    @classmethod
+    def load(cls, path: str | Path) -> StoreConfig:
+        return cls.model_validate(yaml.safe_load(Path(path).read_text()))
+
+
+def check(cfg: StoreConfig, profiles_dir: Path = PROFILES_DIR) -> list[str]:
+    """Problems the schema can't see: missing camera profiles, unset secrets, pose cameras without zones."""
+    issues = [f"{c.camera_id}: no camera profile {c.profile_id!r}" for c in cfg.cameras
+              if not (profiles_dir / f"{c.profile_id}.yaml").is_file()]
+    issues += [f"{c.camera_id}: env var {c.rtsp_main_env} is not set" for c in cfg.cameras
+               if not os.environ.get(c.rtsp_main_env)]
+    issues += [f"{c.camera_id}: pose is on but no {'/'.join(cfg.interaction.zone_types)} zone is drawn"
+               for c in cfg.cameras
+               if c.pose and not any(z.type in cfg.interaction.zone_types for z in c.zones)]
+    return issues

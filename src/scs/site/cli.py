@@ -1,0 +1,128 @@
+"""`python -m scs.site`: one command line for installing, checking and running a store, so the same
+binary serves every store and every role and only the config path changes.
+
+    validate CONFIG                  schema + profiles + secrets + zones
+    discover [--cidr 10.20.0.0/24]   ONVIF WS-Discovery (+ RTSP port scan)
+    health CONFIG [--json]           per-camera resolution / fps / keyframes / first-frame latency
+    preview CONFIG --out DIR         stills with zones drawn, for redrawing polygons on site
+    budget CONFIG [--gpu rtx4070]    GPU / VRAM / disk estimate for this camera plan
+    run {record,live,clips,retention,status} CONFIG
+    sweep CONFIG                     one retention pass now
+
+Each `run` role is its own process (Docker service or systemd unit) so a crash in one never
+stops recording. SIGTERM/SIGINT set a stop event; every role exits cleanly from it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+from scs.site.config import StoreConfig, check
+
+ROLES = {"record": "recorder", "live": "live", "clips": "clips", "retention": "retention", "status": "status"}
+
+
+def _say(msg: str) -> None:
+    print(time.strftime("%Y-%m-%dT%H:%M:%S"), msg, flush=True)
+
+
+def cmd_validate(a: argparse.Namespace) -> int:
+    cfg = StoreConfig.load(a.config)
+    issues = check(cfg)
+    for i in issues:
+        print("!", i)
+    pose = sum(c.pose for c in cfg.cameras)
+    print(f"{cfg.site_id}: {len(cfg.cameras)} cameras ({pose} with pose), data in {cfg.store_dir}, "
+          f"{'OK' if not issues else f'{len(issues)} issue(s)'}")
+    return int(bool(issues))
+
+
+def cmd_discover(a: argparse.Namespace) -> int:
+    from scs.site.onboard import discover_onvif, scan_rtsp
+
+    for f in discover_onvif(a.timeout):
+        print(f"onvif  {f.host:15} {f.hardware or '-':20} {f.name or '-':20} {' '.join(f.xaddrs)}")
+    for h in scan_rtsp(a.cidr) if a.cidr else []:
+        print(f"rtsp   {h}")
+    return 0
+
+
+def cmd_health(a: argparse.Namespace) -> int:
+    from scs.site.onboard import check_store, health_json, health_table
+
+    rows = check_store(StoreConfig.load(a.config), a.seconds)
+    print(health_json(rows) if a.json else health_table(rows))
+    return int(not all(h.ok for h in rows))
+
+
+def cmd_preview(a: argparse.Namespace) -> int:
+    from scs.site.onboard import preview
+
+    for p in preview(StoreConfig.load(a.config), Path(a.out), a.camera or None):
+        print(p)
+    return 0
+
+
+def cmd_budget(a: argparse.Namespace) -> int:
+    from scs.site.budget import estimate, report
+
+    b = estimate(StoreConfig.load(a.config), a.gpu)
+    print(report(b))
+    return int(b.verdict == "over")
+
+
+def cmd_sweep(a: argparse.Namespace) -> int:
+    from scs.site.eventlog import EventLog
+    from scs.site.retention import sweep
+
+    cfg = StoreConfig.load(a.config)
+    print(sweep(cfg, time.time(), log=EventLog(cfg.store_dir / "db" / "events.sqlite")))
+    return 0
+
+
+def cmd_run(a: argparse.Namespace) -> int:
+    import importlib
+
+    cfg = StoreConfig.load(a.config)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    importlib.import_module(f"scs.site.{ROLES[a.role]}").run(cfg, stop, _say)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m scs.site", description="Store deployment kit")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, fn in (("validate", cmd_validate), ("health", cmd_health), ("preview", cmd_preview),
+                     ("budget", cmd_budget), ("sweep", cmd_sweep)):
+        p = sub.add_parser(name)
+        p.add_argument("config")
+        p.set_defaults(fn=fn)
+        if name == "health":
+            p.add_argument("--seconds", type=float, default=5.0)
+            p.add_argument("--json", action="store_true")
+        if name == "preview":
+            p.add_argument("--out", required=True)
+            p.add_argument("--camera", action="append", help="repeatable; default all")
+        if name == "budget":
+            p.add_argument("--gpu", help="override the config's gpu (rtx4090, rtx4070, rtx5090)")
+    d = sub.add_parser("discover")
+    d.add_argument("--cidr", help="also scan this subnet for an open RTSP port, e.g. 10.20.0.0/24")
+    d.add_argument("--timeout", type=float, default=3.0)
+    d.set_defaults(fn=cmd_discover)
+    r = sub.add_parser("run")
+    r.add_argument("role", choices=list(ROLES))
+    r.add_argument("config")
+    r.set_defaults(fn=cmd_run)
+    a = ap.parse_args(argv)
+    return int(a.fn(a))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
