@@ -1,0 +1,167 @@
+# Store Zero: deploy kit and runbook
+
+How to install, run and extend the first in-store smart camera box (7-Eleven, Maryland). Everything
+store-specific lives in one YAML file plus one env file, so store N is a config change, not a code change.
+
+**Purpose, in order:** (1) collect training data for "which SKU did the shopper pick up": every
+hand-in-shelf interaction becomes a clip plus a manifest line for labelers; (2) live analytics:
+traffic, dwell and pickups per hour and per camera.
+
+**Privacy hard rules, enforced in code:** no audio (recorder maps video only, `-an`; the config
+schema rejects `audio: true`); no face recognition or biometric templates (schema rejects
+`face_recognition: true`; nothing computes face embeddings); people are anonymous track IDs that reset
+per camera; retention auto-deletes; exported clips are face-pixelated by default.
+
+## 1. Architecture
+
+```
+ 12 PoE cameras ──RTSP (H.265 4K15)──┬─> record     ffmpeg stream copy -> segments/<cam>/<cam>_<UTC>.ts   (no GPU)
+                                      └─> live       NVDEC -> D-FINE (T03) -> tracker -> shelf gate
+                                                     -> RTMPose (T04, batched across cameras) -> hand-in-polygon
+                                                     -> events + clip jobs in db/events.sqlite, state/live.json
+          clips      clip jobs -> cut from segments (no re-encode) -> optional face pixelation -> clips/ + manifests/
+          retention  every 5 min: delete by age, evict oldest footage above the disk watermark
+          status     http://127.0.0.1:8780  (/  HTML, /api/status JSON, /healthz 200/503)
+```
+
+One image, one config, five role processes (`python -m scs.site run <role> <config>`). They share nothing
+but the disk: SQLite (WAL) is the system of record for events and clip jobs, and segment times come from
+filenames, so any role can crash and restart without losing data. Only `live` touches the GPU.
+
+| Module (`src/scs/site/`) | What it does |
+|---|---|
+| `config.py` | Store YAML schema, extends the frozen contracts (`SiteConfig`, `CameraInstall`, `Zone`) |
+| `recorder.py` | Supervised ffmpeg per camera, clock-aligned MPEG-TS segments, stall watchdog |
+| `live.py` | Ingest batches -> detect (throttled to `detect_fps`) -> track -> gate -> pose -> events |
+| `interaction.py` | Hand point = wrist extended along the forearm; enter/exit hysteresis -> `pickup_candidate` events; zone dwell |
+| `eventlog.py` | SQLite events + clip-job queue (idempotent inserts, retries) |
+| `clips.py` | Keyframe-exact stream-copy clip cuts and the labeling manifest |
+| `blur.py` | Detection-only face pixelation (OpenCV Haar), boxes held across missed frames |
+| `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
+| `onboard.py` | ONVIF WS-Discovery, RTSP port scan, stream health vs camera profile, zone preview images |
+| `status.py` | Status page and health endpoint |
+| `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
+| `cli.py` | `validate, discover, health, preview, budget, sweep, run <role>` |
+
+### Data layout (`/srv/scs/<store-id>/`)
+
+```
+segments/cam01/cam01_20261213T150000Z.ts   continuous footage, 60 s each, UTC start in the name (72 h)
+clips/20261213/cam01_<event_id>.mp4        one per pickup candidate, pre/post roll 4 s (30 d)
+manifests/2026-12-13.jsonl                 one line per clip, schema scs.site.manifest/1 (30 d)
+db/events.sqlite                           events + clip jobs (90 d)
+state/live.json                            live snapshot every 5 s (status page reads it)
+```
+
+A manifest line is self-contained: store, camera, role, zone id/type, aisle, planogram, anonymous track id,
+hands, confidence, event time, clip path, clip start/end, event offset into the clip, `face_blurred`, and an
+empty `label: {action, sku, labeler}` for the labeling tool. Readers dedupe by `clip_id`.
+
+## 2. GPU budget (12 x 4K15 H.265 cameras, 11 with pose)
+
+`python -m scs.site budget configs/stores/store-zero.yaml --gpu rtx4070`
+
+| | RTX 4090 | RTX 4070 |
+|---|---|---|
+| NVDEC (1 engine on both) | 43.9 % | 43.9 % |
+| Detect, D-FINE-S @ 10 fps/camera | 11.6 % | 23.4 % |
+| Pose, RTMPose-m, 3 people/camera | 16.5 % | 33.3 % |
+| Compute total | 28.2 % | 56.7 % |
+| VRAM | 5.4 GB | 5.4 GB (of 12) |
+| Verdict (ok < 60 %, tight < 85 %) | ok | ok, near the line |
+
+Recording is stream copy: 73.7 Mbps, 2.39 TB for 72 h. Fit a 4 TB data disk at `/srv/scs`.
+
+Method: measured T03/T04 throughput on the RTX 5090 dev box (D-FINE-S 5.45 ms per batch of 10; RTMPose-m
+8.45 ms per paced batch of 30) scaled by min(memory bandwidth, FP16 tensor) ratio, and NVIDIA's published NVDEC
+rates per engine. **These are estimates until ticket 4 measures them on the real box.** Keep cameras on
+H.265: H.264 at the same settings puts the single Ada NVDEC near 80 %. On a 4070, if the measured compute
+is over 60 %, drop `detect_fps` to 8 first.
+
+## 3. Install runbook (Store Zero)
+
+Prereqs: Ubuntu 22.04/24.04 box with the GPU, a 4 TB disk mounted at `/srv/scs`, cameras on their own VLAN
+(10.20.0.0/24 in the example), each camera set to H.265, 3840x2160, 15 fps, 1 s keyframe interval (GOP 15),
+audio off, and a dedicated low-privilege RTSP user.
+
+1. **Clone and install** (as root, from the checkout):
+   `sudo deploy/store/install.sh store-zero`
+   First run installs the NVIDIA driver and asks for a reboot; rerun it. It creates `/etc/scs/store.env`
+   (root, 0600) from `deploy/store/store.env.example` and stops until every `CHANGE_ME` is replaced.
+2. **Fill in camera URLs** in `/etc/scs/store.env`, then rerun step 1. It installs Docker + NVIDIA Container
+   Toolkit, builds the image, runs `validate`, and starts all five roles. No Docker? add `--systemd`.
+3. **Find and check cameras** (inside the image: `docker compose -f deploy/store/compose.yaml run --rm live <cmd>`,
+   or with `python -m scs.site` from a venv):
+   - `discover --cidr 10.20.0.0/24` lists ONVIF cameras and open RTSP ports.
+   - `health configs/stores/store-zero.yaml --seconds 10` checks codec, resolution, fps, keyframe interval and time to
+     first frame against each camera profile; credentials are redacted in all output.
+4. **Draw zones.** The polygons in `store-zero.yaml` are placeholders. Run
+   `preview configs/stores/store-zero.yaml --out /srv/scs/preview`, open the PNGs, and edit each camera's polygons
+   (normalized 0..1, main-stream coordinates) until shelf polygons cover the shelf face where hands go in.
+   Rerun `preview` to confirm, then restart: `docker compose -f deploy/store/compose.yaml restart live`.
+5. **Build TensorRT engines** on this box (engines are tied to GPU and TensorRT version), into
+   `/srv/scs/models`, inside the image:
+   - D-FINE: `python -m scs.perception.detect_export dfine`, then copy `models/dfine-s/dfine_bf16_b16.engine` to
+     `/srv/scs/models/dfine-s/` (recipe and hashes in `models/MANIFEST.yaml`, `docs/reports/T03-detect-track.md`).
+   - RTMPose-m (needs PR #18, see ticket 1): `python -m scs.perception.pose_trt <rtmpose-m_body7.onnx> /srv/scs/models/rtmpose/rtmpose-m_body7_b32_fp16.engine --max-batch 32`.
+6. **Verify:** `ssh -L 8780:127.0.0.1:8780 <box>`, open http://127.0.0.1:8780. Every camera should show a fresh
+   segment and decode fps near 15; walk an aisle and reach into a shelf: a pickup candidate appears within
+   seconds, its clip 60–70 s later (waits for the segment to close). `curl -f 127.0.0.1:8780/healthz` is the
+   probe to wire into fleet monitoring.
+
+Operations: `docker compose -f deploy/store/compose.yaml logs -f live` (or `journalctl -u scs-site@live`);
+manual retention pass: `sweep configs/stores/store-zero.yaml`. Retention and watermarks are in the YAML.
+
+## 4. Adding store N
+
+1. `cp configs/stores/store-zero.yaml configs/stores/<store-id>.yaml`; set `site_id` (lowercase, dashes), timezone,
+   `gpu`, and one entry per camera: `camera_id`, `profile_id`, `rtsp_main_env` (unique env var name), role,
+   `pose` (false for cameras that only count traffic) and zones with `aisle`/`planogram` on shelf zones.
+2. New camera model? Add `configs/camera_profiles/<id>.yaml` (resolution, fps, codec, FOV).
+3. `python -m scs.site validate configs/stores/<store-id>.yaml` and `budget ... --gpu <gpu>`; fix anything flagged.
+4. Commit the YAML; on the box run `sudo deploy/store/install.sh <store-id>` and follow section 3.
+
+No code changes. If a store needs one, the change belongs in the config schema so every store gets it.
+
+## 5. Tests
+
+`pip install -e ".[dev]"` plus ffmpeg, then `pytest -m "not gpu and not data and not slow"` (what CI runs).
+`tests/site/` covers config rules, the interaction state machine, the live service end to end with fake
+detector/pose through the real tracker and gate, the event log, real ffmpeg recording (audio input -> video-only
+segments), keyframe-exact clip cuts and manifest, blur, retention and eviction, discovery parsing and stream
+health on a real stream, the status endpoints, the budget, the CLI, and deploy file consistency.
+`tests/site/test_site_gpu.py` runs the store's detector engine on the box and skips cleanly elsewhere.
+
+## 6. Agent handoff: tickets
+
+Each ticket is independent, sized for one agent, with the done-check stated.
+
+1. **Land T04 pose in main.** The live role loads `scs.perception.pose_rtmpose:RTMPoseTRT` from PR #18
+   (`agent/T04-pose`), not yet in main, and uses its cross-camera `estimate_many` when present (per-camera
+   calls otherwise). Without #18 `run live` fails at startup (recording, clips, retention, status still work). Done: #18 merged, this branch
+   rebased, `live` starts with `pose_backend` from the config.
+2. **Draw real zones at Store Zero.** Use `preview` stills; one shelf polygon per shelf face, with aisle and
+   planogram ids matching the store's planogram sheet. Done: preview PNGs reviewed, YAML committed.
+3. **Interaction thresholds on real footage.** Record 1 h of shoppers, label 50 true reaches, tune
+   `hand_extend`, `enter_frames`, `exit_frames`, `wrist_min_conf` for recall >= 0.9 on pickups.
+   Done: numbers + clip list in a report under `docs/reports/`.
+4. **Measure the GPU budget on the store box.** Run `scs.ingest.bench` (12 streams, NVDEC) and the live role
+   under load; record NVDEC %, GPU util, VRAM, end-to-end latency. Replace the estimates in section 2 and the
+   constants in `budget.py`. Done: measured table committed; 4070 decision made.
+5. **Face blur recall.** Haar misses small, angled and overhead faces. Measure recall on 200 exported frames;
+   if < 0.95, swap the detector inside `blur.py` for a stronger detection-only model (no embeddings, no
+   identification). Done: recall number, blur still detection-only.
+6. **Labeling export.** Convert `manifests/*.jsonl` into Label Studio tasks (video + event offset + planogram
+   SKU list for the zone) and read labels back into `label`. Done: round trip on 20 clips.
+7. **Planogram -> SKU candidates.** Map `planogram` ids to the store's SKU list so each manifest line carries
+   the candidate SKUs for its shelf. Done: field present, schema bumped to `scs.site.manifest/2`.
+8. **Upload to central storage.** Push clips + manifests (never raw segments) to the training bucket with
+   resumable uploads, delete locally only after a verified upload. Done: survives a network cut mid-upload.
+9. **Fleet monitoring.** Scrape `/healthz` and `/api/status` from every store over a VPN (e.g. Tailscale); alert
+   on a camera down > 5 min or disk > 85 %. Done: alert fires on an unplugged camera.
+10. **Pin PyAV.** `tests/ingest/test_ingest_probe.py` fails with av 18 ("Container is not open"); pin a working
+    range in the `perception` extra or fix `scripts/rtsp_probe.py`. Done: test passes with the pinned version.
+11. **Camera config push.** Set codec/resolution/fps/GOP/audio-off on each camera via ONVIF instead of by hand.
+    Done: `health` passes on a factory-reset camera after one command.
+12. **Clock checks.** Add NTP offset (chrony) and per-camera clock drift to `status`; clips depend on box time.
+    Done: status shows offset, turns unhealthy above 1 s.
