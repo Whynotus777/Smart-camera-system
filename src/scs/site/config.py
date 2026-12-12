@@ -116,6 +116,7 @@ class StoreConfig(SiteConfig):
     interaction: Interaction = Interaction()
     inference: Inference = Inference()
     dashboard: Dashboard = Dashboard()
+    planograms: dict[str, list[str]] = Field(default_factory=dict)  # planogram id -> SKUs on that shelf face
 
     @model_validator(mode="after")
     def _unique_env(self) -> StoreConfig:
@@ -151,4 +152,7 @@ def check(cfg: StoreConfig, profiles_dir: Path = PROFILES_DIR) -> list[str]:
     issues += [f"{c.camera_id}: pose is on but no {'/'.join(cfg.interaction.zone_types)} zone is drawn"
                for c in cfg.cameras
                if c.pose and not any(z.type in cfg.interaction.zone_types for z in c.zones)]
+    if cfg.planograms:  # once the store's sheet is loaded, every referenced planogram id must be in it
+        issues += [f"{c.camera_id}: zone {z.id} planogram {z.planogram!r} has no SKU list"
+                   for c in cfg.cameras for z in c.zones if z.planogram and z.planogram not in cfg.planograms]
     return issues

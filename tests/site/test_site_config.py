@@ -64,3 +64,10 @@ def test_check_reports_missing_secrets_profiles_and_zones(tmp_path: Path, monkey
     assert any("no camera profile 'nope'" in i for i in issues)
     assert any("cam02: pose is on but no" in i for i in issues)
     assert not any(i.startswith("cam01") for i in issues)
+
+
+def test_check_flags_planogram_ids_missing_from_the_sku_sheet(tmp_path: Path):
+    d = store_dict(tmp_path, planograms={"A9-R": ["sku-x"]})
+    assert any("planogram 'A1-L' has no SKU list" in i for i in check(StoreConfig.model_validate(d)))
+    unloaded = StoreConfig.model_validate(store_dict(tmp_path, planograms={}))
+    assert not any("SKU list" in i for i in check(unloaded))  # no sheet yet: nothing to cross-check

@@ -28,7 +28,8 @@ def store_dict(root: Path, **over: object) -> dict:
              "pose": False,
              "zones": [{"id": "door", "type": "entry_exit", "polygon": [(0, 0), (1, 0), (1, 1), (0, 1)]}]}]
     return {"site_id": "store-test", "data_root": str(root), "cameras": cams,
-            "recording": {"segment_s": 2}, "privacy": {"blur_faces_on_export": False}, **over}
+            "recording": {"segment_s": 2}, "privacy": {"blur_faces_on_export": False},
+            "planograms": {"A1-L": ["sku-cola-12oz", "sku-chips-bbq"]}, **over}
 
 
 def ref(ts: float, camera_id: str = "cam01", epoch: int = 0, seq: int = 0) -> FrameRef:

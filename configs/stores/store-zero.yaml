@@ -284,3 +284,6 @@ inference:
 dashboard:
   host: 127.0.0.1
   port: 8780
+# planogram id -> SKUs on that shelf face, from the store's planogram sheet (ticket 2). Each manifest line
+# carries its zone's list as sku_candidates; validate flags zone planogram ids missing from a loaded sheet.
+planograms: {}

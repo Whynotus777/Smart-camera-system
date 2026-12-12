@@ -4,9 +4,9 @@ without re-encoding, blurs if configured, and logs one self-contained JSONL line
 Clips are cut by stream copy from the concatenated overlapping segments, starting exactly on the first
 segment's last keyframe at or before t0 (ffmpeg's own copy-mode seek snaps inconsistently), so the
 pre-roll is always complete and the clip's true start is known. A manifest line carries everything a labeler
-needs to name the SKU without the event DB: store, camera, zone, aisle, planogram, anonymous track id and
-event offsets into the clip. Readers dedupe by clip_id, so a crash between writing the line and marking
-the job done only causes a harmless duplicate."""
+needs to name the SKU without the event DB: store, camera, zone, aisle, planogram, the planogram's candidate
+SKUs, anonymous track id and event offsets into the clip. Readers dedupe by clip_id, so a crash between
+writing the line and marking the job done only causes a harmless duplicate."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.recorder import Segment, segments_between
 
-MANIFEST_SCHEMA = "scs.site.manifest/1"
+MANIFEST_SCHEMA = "scs.site.manifest/2"  # /2 adds sku_candidates
 FOOTAGE_GRACE_S = 5.0  # wait this long past a segment's nominal end for ffmpeg to close it
 
 
@@ -77,6 +77,7 @@ def manifest_record(cfg: StoreConfig, e: Event, clip: Path, t0: float, t1: float
         "schema": MANIFEST_SCHEMA, "clip_id": e.event_id, "store_id": cfg.site_id, "camera_id": e.camera_id,
         "camera_role": cam.role, "zone_id": e.zone_id, "zone_type": zone.type.value if zone else None,
         "aisle": zone.aisle if zone else None, "planogram": zone.planogram if zone else None,
+        "sku_candidates": cfg.planograms.get(zone.planogram, []) if zone and zone.planogram else [],
         "track_id": e.track_id, "event_type": e.type.value, "kind": e.data.get("kind"),
         "hands": e.data.get("hands", []), "confidence": e.confidence, "t_event": e.ts, "t_end": t_end,
         "clip": str(clip.relative_to(cfg.store_dir)), "clip_t0": t0, "clip_t1": t1,

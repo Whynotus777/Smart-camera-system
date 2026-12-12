@@ -48,12 +48,13 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 ```
 segments/cam01/cam01_20261213T150000Z.ts   continuous footage, 60 s each, UTC start in the name (72 h)
 clips/20261213/cam01_<event_id>.mp4        one per pickup candidate, pre/post roll 4 s (30 d)
-manifests/2026-12-13.jsonl                 one line per clip, schema scs.site.manifest/1 (30 d)
+manifests/2026-12-13.jsonl                 one line per clip, schema scs.site.manifest/2 (30 d)
 db/events.sqlite                           events + clip jobs (90 d)
 state/live.json                            live snapshot every 5 s (status page reads it)
 ```
 
-A manifest line is self-contained: store, camera, role, zone id/type, aisle, planogram, anonymous track id,
+A manifest line is self-contained: store, camera, role, zone id/type, aisle, planogram, `sku_candidates` (the
+SKUs the store's `planograms:` map lists for that planogram id; empty until the sheet is loaded), anonymous track id,
 hands, confidence, event time, clip path, clip start/end, event offset into the clip, `face_blurred`, and an
 empty `label: {action, sku, labeler}` for the labeling tool. Readers dedupe by `clip_id`.
 
