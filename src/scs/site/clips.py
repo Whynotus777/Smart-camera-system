@@ -24,6 +24,7 @@ from scs.app.evidence import atomic_ffmpeg
 from scs.app.source import FFPROBE
 from scs.contracts import Event
 from scs.site.blur import MODEL_PATH, FaceBlurrer, HwVideoError, YuNetFaces, blur_video, video_stream
+from scs.site.blur_people import PersonBoxes
 from scs.site.config import StoreConfig
 from scs.site.eventlog import ClipJob, EventLog
 from scs.site.hwdetect import DetectorSelector
@@ -148,7 +149,8 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
     def default_blurrer() -> FaceBlurrer:
         yunet = YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf, MODEL_PATH, detector.get(),
                            detector.demote)
-        return FaceBlurrer(yunet, p.blur_hold_frames)
+        people = PersonBoxes(p.blur_people_conf) if p.blur_people == "dfine" else None
+        return FaceBlurrer(yunet, p.blur_hold_frames, people=people, people_every=p.blur_people_every)
 
     make = blurrer or default_blurrer
     video = video or VideoSelector("cpu", say)

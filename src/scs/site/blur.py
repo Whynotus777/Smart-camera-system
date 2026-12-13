@@ -35,6 +35,7 @@ from scs.site.hwvideo import CPU, VideoPath
 Box = tuple[int, int, int, int]  # x, y, w, h in frame pixels
 Scored = tuple[Box, float]  # a detection and its confidence
 Detector = Callable[[np.ndarray], list[Box]]
+People = Callable[[np.ndarray], list[tuple[Box, np.ndarray | None]]]  # person boxes with optional keypoints
 MODEL_URL = ("https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/"
              "face_detection_yunet/face_detection_yunet_2023mar.onnx")
 MODEL_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
@@ -42,6 +43,7 @@ MODEL_PATH = Path(os.environ.get("SCS_FACE_MODEL", Path(__file__).resolve().pare
                                   / "face_detection_yunet_2023mar.onnx"))
 PAD = 0.2  # box growth per side; measured in blur_eval against every store-condition variant
 DARK_LUMA, GRAY_SAT = 60, 4  # a frame below this mean luma or mean HSV saturation uses the lower floor
+KEYPOINT_CONF = 0.3  # a nose, eye or ear keypoint below this does not place a head
 MAX_BLANK_FRAC = 0.25  # a clip with more detector failures than this is dropped, not exported
 
 
@@ -127,6 +129,21 @@ class YuNetFaces:
         return [b for b, c in dets if c >= floor]
 
 
+def head_box(person: Box, keypoints: np.ndarray | None = None) -> Box:
+    """The head of a person: around the face keypoints (COCO17 rows of x, y, confidence; 0-4 are nose, eyes,
+    ears) when two or more are confident, else the top of the person box, sized generously (half its width, up
+    to 28% of its height) because a miss leaks a face."""
+    x, y, w, h = person
+    if keypoints is not None:
+        pts = keypoints[:5][keypoints[:5, 2] >= KEYPOINT_CONF]
+        if len(pts) >= 2:
+            side = max(np.ptp(pts[:, 0]) * 1.8, np.ptp(pts[:, 1]) * 2.4, 0.12 * w)
+            cx, cy = pts[:, 0].mean(), pts[:, 1].mean()
+            return int(cx - side / 2), int(cy - side * 0.55), int(side), int(side * 1.2)
+    hw, hh = w // 2, int(min(0.28 * h, 0.75 * w))
+    return x + (w - hw) // 2, y, hw, hh
+
+
 def padded(box: Box, pad: float, shape: tuple[int, ...]) -> tuple[int, int, int, int]:
     """The (x0, y0, x1, y1) a detection is pixelated over: the box grown by `pad` and clipped to the frame."""
     x, y, w, h = box
@@ -152,20 +169,37 @@ def inside(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
     return b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
 
 
-class FaceBlurrer:
-    """Stateful per clip: pixelates this frame's detections and keeps each box blurred for `hold_frames`
-    frames after its last detection, so a missed frame doesn't flash an unblurred face. A detector error
-    pixelates the whole frame and counts in `blanked` (fail closed)."""
+def has_face(head: Box, faces: list[Box]) -> bool:
+    """Whether a detected face already sits in this head region (its centre in the head box grown by half)."""
+    x, y, w, h = head
+    return any(x - w // 2 <= fx + fw / 2 <= x + w + w // 2 and y - h // 2 <= fy + fh / 2 <= y + h + h // 2
+               for fx, fy, fw, fh in faces)
 
-    def __init__(self, detect: Detector | None = None, hold_frames: int = 6, pad: float = PAD) -> None:
+
+class FaceBlurrer:
+    """Stateful per clip: pixelates this frame's detections and keeps each box blurred for hold_frames
+    frames after its last detection, so a missed frame doesn't flash an unblurred face. With a people
+    detector, every person whose head has no detected face gets its estimated head pixelated instead (a mask,
+    a hand, motion blur or a tiny face defeat the face detector, not the person detector); that runs every
+    people_every frames and is held like a face. A detector error pixelates the whole frame and counts in
+    blanked (fail closed)."""
+
+    def __init__(self, detect: Detector | None = None, hold_frames: int = 6, pad: float = PAD,
+                 people: People | None = None, people_every: int = 1) -> None:
         self.detect = detect or YuNetFaces()
         self.hold_frames, self.pad = hold_frames, pad
+        self.people, self.people_every = people, max(1, people_every)
         self.active: list[tuple[Box, int]] = []
-        self.faces_seen = self.blanked = 0
+        self.faces_seen = self.blanked = self.frames = self.head_fallbacks = 0
 
     def __call__(self, bgr: np.ndarray) -> np.ndarray:
         try:
             found = self.detect(bgr)
+            if self.people and self.frames % self.people_every == 0:
+                extra = [h for h in (head_box(b, kp) for b, kp in self.people(bgr)) if not has_face(h, found)]
+                self.head_fallbacks += len(extra)
+                found = found + extra
+            self.frames += 1
         except Exception:  # noqa: BLE001 (whatever broke, no unblurred frame may leave)
             self.blanked += 1
             pixelate(bgr, (0, 0, bgr.shape[1], bgr.shape[0]), 0.0)

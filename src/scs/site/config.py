@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scs.contracts import CameraInstall, CameraProfile, SiteConfig, StreamSpec, Zone, ZoneType
 from scs.site import blur
+from scs.site.blur_people import PERSON_MODEL
 
 PROFILES_DIR = Path(__file__).resolve().parents[3] / "configs" / "camera_profiles"
 
@@ -82,6 +83,9 @@ class Privacy(_Cfg):
     blur_dark_conf: float = Field(default=0.1, gt=0, lt=1)  # lower floor for dark and grayscale (IR) frames
     # CI recall floors per blur_variants name (all but clean, which is blur_min_recall)
     blur_min_recall_by_variant: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=dict)
+    blur_people: Literal["off", "dfine"] = "off"  # "dfine": also blur heads of people with no face found
+    blur_people_conf: float = Field(default=0.25, gt=0, lt=1)  # person floor: low on purpose, misses leak
+    blur_people_every: int = Field(default=1, ge=1, le=30)  # person detector runs every N frames
     blur_hold_frames: int = Field(default=6, ge=0, le=60)  # frames a box stays blurred after its last hit
     # video recall floors (blur_video_eval.py) per variant: clean, ir, low_light, motion
     blur_min_video_recall_by_variant: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(
@@ -233,6 +237,8 @@ def check(cfg: StoreConfig, profiles_dir: Path = PROFILES_DIR) -> list[str]:
                if not os.environ.get(c.rtsp_main_env)]
     if cfg.privacy.blur_faces_on_export and not blur.MODEL_PATH.is_file():
         issues.append(f"face blur model missing at {blur.MODEL_PATH}: run python -m scs.site fetch-models")
+    if cfg.privacy.blur_faces_on_export and cfg.privacy.blur_people == "dfine" and not PERSON_MODEL.is_file():
+        issues.append(f"person model missing at {PERSON_MODEL}: python -m scs.perception.detect_export dfine")
     issues += [f"{c.camera_id}: pose is on but no {'/'.join(cfg.interaction.zone_types)} zone is drawn"
                for c in cfg.cameras
                if c.pose and not any(z.type in cfg.interaction.zone_types for z in c.zones)]
