@@ -15,7 +15,9 @@ if [[ -z $built ]]; then
   printf '### Jetson image: FAIL (build failed after %s s)\nSee the job log. Nothing was verified.\n' "$((SECONDS - t0))" | tee -a "$SUMMARY"
   exit 1
 fi
-ff() { docker run --rm --entrypoint ffmpeg scs-site:jetson -hide_banner "$@" 2>&1; }
+ff() {  # the stubs stand in for the L4T libraries a real Jetson mounts, so ffmpeg can start and list its codecs
+  docker run --rm -e LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib:/opt/jetson-stubs --entrypoint ffmpeg scs-site:jetson -hide_banner "$@" 2>&1
+}
 dec=$(ff -decoders | grep -E "nvv4l2|nvmpi|hevc " || true)
 enc=$(ff -encoders | grep -E "nvmpi|libx264 " || true)
 py=$(docker run --rm --entrypoint python scs-site:jetson -c "import scs.site, sys; print(sys.version.split()[0])" 2>&1 | tail -1)

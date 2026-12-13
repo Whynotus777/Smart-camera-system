@@ -16,7 +16,7 @@ RUN git clone --depth=1 -b release/7.1 https://github.com/FFmpeg/FFmpeg.git /src
     && export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig \
     && pkg-config --cflags --libs nvmpi \
     && cd /src/ffmpeg && ./configure --prefix=/opt/ffmpeg --enable-gpl --enable-libx264 --enable-libx265 --enable-nvmpi \
-        --extra-ldflags=-L/usr/local/lib --extra-libs=-lstdc++ \
+        --extra-ldflags="-L/usr/local/lib -Wl,-rpath-link,/src/jetson-ffmpeg/stubs" --extra-libs=-lstdc++ \
         || { tail -60 ffbuild/config.log; exit 1; } \
     && make -j"$(nproc)" install
 
@@ -26,6 +26,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg /opt/ffmpeg /opt/ffmpeg
 COPY --from=ffmpeg /usr/local/lib/libnvmpi* /usr/local/lib/
+# Empty stand-ins for the L4T libraries libnvmpi links to: only the build check below puts them on LD_LIBRARY_PATH, never
+# a running container (on a Jetson the real ones are mounted, and a stub in front of them would break decoding).
+COPY --from=ffmpeg /src/jetson-ffmpeg/stubs /opt/jetson-stubs
 ENV PATH=/opt/ffmpeg/bin:$PATH LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib
 RUN ldconfig
 
