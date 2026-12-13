@@ -10,7 +10,8 @@ standby stops its recorders after M consecutive healthy polls, which already imp
 A takeover holds an exclusive lock on `state/standby.lease` and bumps an epoch (the fencing token written to
 every ledger line), so a second standby process on this box can never record too and a crashed one never
 resumes on its own: after a restart it watches again. Segments are clock-aligned and named by UTC start, so
-the two boxes' footage merges by filename (scripts/segment_backfill.py). Takeovers and handbacks go to
+the two boxes' footage merges by filename (backfill.py, run on handback when
+`ha.backfill_to` is set). Takeovers and handbacks go to
 `state/failover.jsonl`, `state/standby.json` and a `standby` alert in /api/status.
 """
 
@@ -27,6 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any
 
+from scs.site.backfill import backfill
 from scs.site.config import StoreConfig
 
 LEDGER = "state/failover.jsonl"  # one line per takeover, handback or refused takeover
@@ -67,10 +69,13 @@ def record_in_thread(cfg: StoreConfig, say: Callable[[str], None]) -> Callable[[
 
 class Standby:
     def __init__(self, cfg: StoreConfig, probe: Probe = probe_health, start: Start = record_in_thread,
-                 clock: Callable[[], float] = time.time, say: Callable[[str], None] = print) -> None:
+                 clock: Callable[[], float] = time.time, say: Callable[[str], None] = print,
+                 copy: Callable[[Path, Path], dict[str, int]] = backfill) -> None:
         if cfg.ha.mode != "standby" or not cfg.ha.peer_url:
             raise ValueError("ha.mode must be standby with a peer_url")
         self.cfg, self.probe, self.start, self.clock, self.say = cfg, probe, start, clock, say
+        self.copy = copy
+        self.copying: threading.Thread | None = None
         self.root = cfg.store_dir
         self.cams = {c.camera_id for c in cfg.cameras if c.record}
         self.fails = self.oks = 0
@@ -135,6 +140,17 @@ class Standby:
         self.lease.close()
         self.lease = None
         self._note("handback", f"primary healthy {self.oks} polls in a row; connections released")
+        if self.cfg.ha.backfill_to:
+            dst = self.cfg.ha.backfill_to
+            self.copying = threading.Thread(target=self._backfill, args=(dst,), daemon=True)
+            self.copying.start()
+
+    def _backfill(self, dst: Path) -> None:
+        """Copy what only this box recorded into the primary's store; the ledger says how it went."""
+        try:
+            self._note("backfill", f"copied to {dst}: {self.copy(self.root, dst)}")
+        except Exception as ex:  # noqa: BLE001 - a failed copy is reported, never fatal; rerun backfill.py by hand
+            self._note("backfill_failed", f"{type(ex).__name__}: {ex}")
 
     def stop(self) -> None:
         if self.active:

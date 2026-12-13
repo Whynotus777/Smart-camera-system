@@ -105,8 +105,9 @@ Failure semantics already in the code: recording is clock-aligned stream copy wi
 - **Ledger and status:** `state/failover.jsonl` (takeover, handback, takeover_refused, takeover_failed, restarted_while_active),
   `state/standby.json`, `standby` in /api/status with a `standby` alert that the fleet monitor pages (the fleet also pages `unreachable` for
   the dead primary after 60 s).
-- **Backfill:** `python scripts/segment_backfill.py --from <standby store dir> --to <primary store dir>` copies the segments the primary lacks
-  (ffprobe-checked, temp name then rename; the primary's copy wins).
+- **Backfill:** `python -m scs.site.backfill --from <standby store dir> --to <primary store dir>` copies the segments the primary lacks
+  (ffprobe-checked, temp name then rename; the primary's copy wins). With `ha.backfill_to` set to the primary's store dir (a mount),
+  the standby does it by itself right after handback and logs `backfill` to the ledger.
 - **Measured on a simulated clock** (tests/site/test_site_standby.py; camera cap of 2 sessions, poll 5 s, 3 failures): the standby records
   10 s after a primary that died at a poll boundary (up to 15 s at worst) when the camera frees dead sessions at once, and exactly as late
   as the camera takes to release them otherwise (20 s expiry: gap 20 s; 45 s: gap 45 s), i.e. gap = max(detection, session expiry). On the

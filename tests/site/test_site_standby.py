@@ -5,20 +5,17 @@ double-records with a second standby process."""
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
-from site_helpers import REPO, make_segments
+from site_helpers import make_segments
 
 from scs.site import standby as sb
+from scs.site.backfill import backfill
 from scs.site.cli import main
 from scs.site.config import StoreConfig
 from scs.site.status import collect
-
-sys.path.insert(0, str(REPO / "scripts"))
-from segment_backfill import backfill  # noqa: E402
 
 LIMIT = 2  # Reolink: main-stream sessions per camera
 STEP = 1.0  # simulated seconds per step; every recorder retries a refused connection each step
@@ -209,3 +206,31 @@ def test_backfill_copies_only_what_the_primary_lacks_and_rejects_broken(cfg: Sto
     assert backfill(cfg.store_dir, primary.store_dir) == {"copied": 3, "present": 1, "rejected": 1}
     names = sorted(p.name for p in (primary.store_dir / "segments" / "cam01").iterdir())
     assert len(names) == 4 and not any(n.startswith(".") for n in names)
+
+
+def test_handback_backfills_the_primary_and_a_failed_copy_is_only_logged(cfg: StoreConfig, tmp_path: Path):
+    t0 = 1_800_000_000.0
+    make_segments(cfg, "cam01", t0, 3)  # what this standby recorded while the primary was down
+    primary = tmp_path / "primary-mount"
+    ha = cfg.ha.model_copy(update={"mode": "standby", "peer_url": "http://p:8780", "backfill_to": primary})
+    sbcfg = cfg.model_copy(update={"ha": ha})
+    s = sb.Standby(sbcfg, lambda *_: None, lambda *_: (lambda: None), lambda: 1.0, lambda _: None)
+    for _ in range(sbcfg.ha.down_polls):
+        s.tick()
+    s.probe = lambda *_: {"healthy": True, "down": []}
+    for _ in range(sbcfg.ha.up_polls):
+        s.tick()
+    assert s.copying is not None
+    s.copying.join(60)
+    assert len(list((primary / "segments" / "cam01").glob("*.ts"))) == 3
+    events = [json.loads(x) for x in (sbcfg.store_dir / sb.LEDGER).read_text().splitlines()]
+    assert [e["event"] for e in events] == ["takeover", "handback", "backfill"]
+    assert "'copied': 3" in events[-1]["detail"]
+
+    def broken(_src: Path, _dst: Path) -> dict[str, int]:
+        raise OSError("mount went away")
+
+    s2 = sb.Standby(sbcfg, lambda *_: None, lambda *_: (lambda: None), lambda: 2.0, lambda _: None, broken)
+    s2._backfill(primary)
+    assert "backfill_failed" in (sbcfg.store_dir / sb.LEDGER).read_text()
+

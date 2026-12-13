@@ -168,6 +168,8 @@ class HA(_Cfg):
     probe_timeout_s: float = Field(default=3, gt=0)
     down_polls: int = Field(default=3, ge=1)  # consecutive failed polls before the standby connects
     up_polls: int = Field(default=2, ge=1)  # consecutive healthy polls before it lets go
+    backfill_to: Path | None = None  # standby only: the primary's store dir as mounted here; on handback the
+    #                                  standby copies the segments the primary lacks into it (backfill.py)
 
     @model_validator(mode="after")
     def _peer(self) -> HA:
