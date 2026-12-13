@@ -28,6 +28,8 @@ from typing import IO
 import numpy as np
 
 from scs.app.source import FFMPEG, FFPROBE, die_with_parent
+from scs.site.hwdetect import CPU as CPU_DETECTOR
+from scs.site.hwdetect import Detect, DetectorBackend
 from scs.site.hwvideo import CPU, VideoPath
 
 Box = tuple[int, int, int, int]  # x, y, w, h in frame pixels
@@ -70,20 +72,34 @@ def is_dark_or_gray(bgr: np.ndarray) -> bool:
 
 
 class YuNetFaces:
-    """Face *detector* (boxes only; its landmark output is discarded) running OpenCV's YuNet on the CPU.
+    """Face *detector* (boxes only; its landmark output is discarded) running YuNet on `backend` (the CPU's
+    OpenCV unless hwdetect chose a GPU one, which this drops back from to the CPU on any failure).
 
     The confidence floor is deliberately low: a stray box only pixelates a little extra, a miss leaks a face.
     Dark or grayscale frames (night, IR) score every face lower, so they use the lower `dark_conf` floor.
     Frames larger than `work_side` are downscaled for detection and the boxes scaled back."""
 
     def __init__(self, min_conf: float = 0.2, work_side: int = 1280, dark_conf: float = 0.1,
-                 model: Path = MODEL_PATH) -> None:
-        import cv2
-
+                 model: Path = MODEL_PATH, backend: DetectorBackend = CPU_DETECTOR,
+                 on_fallback: Callable[[DetectorBackend, str], None] | None = None) -> None:
         if not model.is_file():
             raise FileNotFoundError(f"{model} missing: run python -m scs.site fetch-models")
-        self.net = cv2.FaceDetectorYN.create(str(model), "", (320, 320), min(min_conf, dark_conf), 0.3, 5000)
         self.min_conf, self.dark_conf, self.work_side = min_conf, dark_conf, work_side
+        self.model, self.on_fallback = model, on_fallback
+        self.backend = backend
+        self.run: Detect
+        try:
+            self.run = backend.make(model, min(min_conf, dark_conf))
+        except Exception as ex:  # noqa: BLE001 - a GPU backend that will not open costs nothing
+            if not backend.gpu:
+                raise
+            self._fall_back(ex)
+
+    def _fall_back(self, ex: Exception) -> None:
+        if self.on_fallback:
+            self.on_fallback(self.backend, f"{type(ex).__name__}: {ex}")
+        self.backend = CPU_DETECTOR
+        self.run = CPU_DETECTOR.make(self.model, min(self.min_conf, self.dark_conf))
 
     def detect(self, bgr: np.ndarray) -> tuple[list[Scored], bool]:
         """Every detection above the lower floor with its confidence, and whether the frame is dark/gray."""
@@ -91,13 +107,18 @@ class YuNetFaces:
 
         s = min(1.0, self.work_side / max(bgr.shape[:2]))
         small = cv2.resize(bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bgr
-        self.net.setInputSize((small.shape[1], small.shape[0]))
-        faces = self.net.detect(small)[1]
+        try:
+            faces = self.run(small)
+        except Exception as ex:  # noqa: BLE001
+            if not self.backend.gpu:
+                raise  # the CPU detector failing is the blurrer's fail-closed case
+            self._fall_back(ex)
+            faces = self.run(small)
         dark = is_dark_or_gray(small)
         if faces is None:
             return [], dark
         return [((int(x / s), int(y / s), int(w / s), int(h / s)), float(c))
-                for x, y, w, h, c in faces[:, [0, 1, 2, 3, 14]]], dark
+                for x, y, w, h, c in faces], dark
 
     def __call__(self, bgr: np.ndarray) -> list[Box]:
         """Boxes for one frame: every detection above this frame's floor."""

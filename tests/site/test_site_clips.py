@@ -14,6 +14,8 @@ from scs.site.blur import MODEL_PATH, FaceBlurrer, video_stream
 from scs.site.clips import clip_path, manifest_path, process_due, read_manifest
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
+from scs.site.hwdetect import CPU as CPU_DETECTOR
+from scs.site.hwdetect import DetectorBackend, DetectorSelector
 from scs.site.hwvideo import CPU_ENCODE, VideoSelector
 
 
@@ -134,3 +136,22 @@ def test_jobs_wait_for_footage_to_close(cfg: StoreConfig):
     log, t0 = setup(cfg)
     assert process_due(cfg, log, t0 + 5.5) == 0  # post-roll segment may still be open
     assert log.clip_counts() == {"pending": 1}
+
+
+def test_clip_export_survives_a_gpu_detector_that_fails_mid_clip(cfg: StoreConfig):
+    """The CPU detector takes over at the first frame: the clip is blurred as ever, the selector demotes."""
+    if not MODEL_PATH.is_file():
+        pytest.skip("run python -m scs.site fetch-models")
+
+    def boom(_m, _f):
+        return lambda _img: (_ for _ in ()).throw(RuntimeError("CUDA error"))
+
+    cfg = cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={"blur_faces_on_export": True})})
+    log, _ = setup(cfg)
+    said: list[str] = []
+    fake = DetectorBackend("fake-gpu", boom)
+    det = DetectorSelector(MODEL_PATH, "auto", said.append, lambda _n, _m: (fake, None))
+    assert process_due(cfg, log, time.time(), detector=det) == 1
+    assert read_manifest(cfg.store_dir.glob("manifests/*.jsonl"))[0]["face_blurred"] is True
+    assert det.status()["fallbacks"] == 1 and det.get() is CPU_DETECTOR
+    assert "failed, detecting on CPU" in said[-1]

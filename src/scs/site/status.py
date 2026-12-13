@@ -25,6 +25,7 @@ from scs.site import camconfig
 from scs.site import clock as clocks
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
+from scs.site.hwdetect import read_state as read_detector
 from scs.site.hwvideo import read_state
 from scs.site.recorder import newest_age
 from scs.site.retention import LEDGER
@@ -73,13 +74,17 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
     if video and video["degraded"]:
         why = video["last_error"] or f"the {video['preference']} path did not open"
         alerts.append({"key": "video", "text": f"clip export is on the CPU path: {why}"})
+    detector = read_detector(cfg.store_dir)
+    if detector and detector["degraded"]:
+        why = detector["last_error"] or f"the {detector['preference']} backend did not open"
+        alerts.append({"key": "detector", "text": f"face detection is on the CPU: {why}"})
     if lost := evicted_alert(cfg, now):
         alerts.append({"key": "evicted", "text": lost})
     if used_pct > cfg.retention.disk_high_pct:
         alerts.append({"key": "disk", "text": f"disk {used_pct}% used, above "
                        f"{cfg.retention.disk_high_pct:g}%: oldest footage is being evicted"})
     return {"store_id": cfg.site_id, "ts": now, "healthy": all(c["ok"] for c in cams) and not clock_issues,
-            "alerts": alerts, "upload": up, "video": video,
+            "alerts": alerts, "upload": up, "video": video, "detector": detector,
             "live_snapshot_age_s": None if live_age is None else round(live_age, 1),
             "disk": {"used_pct": used_pct, "free_gb": round(disk.free / 1e9, 1),
                      "evict_above_pct": cfg.retention.disk_high_pct},

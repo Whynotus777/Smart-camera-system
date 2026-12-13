@@ -23,9 +23,10 @@ from pathlib import Path
 from scs.app.evidence import atomic_ffmpeg
 from scs.app.source import FFPROBE
 from scs.contracts import Event
-from scs.site.blur import FaceBlurrer, HwVideoError, YuNetFaces, blur_video, video_stream
+from scs.site.blur import MODEL_PATH, FaceBlurrer, HwVideoError, YuNetFaces, blur_video, video_stream
 from scs.site.config import StoreConfig
 from scs.site.eventlog import ClipJob, EventLog
+from scs.site.hwdetect import DetectorSelector
 from scs.site.hwvideo import CPU, VideoSelector
 from scs.site.labeling import auto_label, enqueue
 from scs.site.recorder import Segment, segments_between
@@ -138,12 +139,18 @@ def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable
 
 def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str], None] = print,
                 blurrer: Callable[[], FaceBlurrer] | None = None, max_attempts: int = 5,
-                video: VideoSelector | None = None) -> int:
+                video: VideoSelector | None = None, detector: DetectorSelector | None = None) -> int:
     """Export every clip whose post-roll is on disk, privacy.blur_workers at a time; returns how many
     were written. Database and manifest writes stay on this thread."""
     p = cfg.privacy
-    make = blurrer or (lambda: FaceBlurrer(YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf),
-                                           p.blur_hold_frames))
+    detector = detector or DetectorSelector(MODEL_PATH, "cpu", lambda _: None)
+
+    def default_blurrer() -> FaceBlurrer:
+        yunet = YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf, MODEL_PATH, detector.get(),
+                           detector.demote)
+        return FaceBlurrer(yunet, p.blur_hold_frames)
+
+    make = blurrer or default_blurrer
     video = video or VideoSelector("cpu", say)
     jobs = log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts)
     done = 0
@@ -175,7 +182,10 @@ def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = pr
     log = EventLog(cfg.store_dir / "db" / "events.sqlite")
     video = VideoSelector(cfg.privacy.blur_video_path, say, state_file=cfg.store_dir / "state" / "video.json")
     video.get()  # probe and announce at start, not in the middle of the first clip
+    detector = DetectorSelector(MODEL_PATH, cfg.privacy.blur_detector, say,
+                                state_file=cfg.store_dir / "state" / "detector.json")
+    detector.get()
     while not stop.is_set():
-        if n := process_due(cfg, log, time.time(), say, video=video):
+        if n := process_due(cfg, log, time.time(), say, video=video, detector=detector):
             say(f"[clips] exported {n}")
         stop.wait(poll_s)
