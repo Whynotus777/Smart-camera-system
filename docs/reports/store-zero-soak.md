@@ -191,6 +191,6 @@ the GPU-vs-CPU parity (exit 1 if the CPU finds a face the GPU misses at IoU >= 0
 GPU detection next to CPU + CPU. `--detector onnxruntime-cpu` runs the same parity on any box.
 
 **CI.** The PR's smoke job was running and passing (ruff, mypy, pytest, soak `--smoke`); the only red step was `secret scan`: gitleaks
-flagged three fake `rtsp://scs:pw@127.0.0.1` URLs in `tests/site/test_site_camconfig.py` (history cannot be rewritten, so the file
+flagged three fake RTSP URLs with a user and password in `tests/site/test_site_camconfig.py` (history cannot be rewritten, so the file
 joins the `rtsp-url-credentials` path allowlist in `.gitleaks.toml` like the other test fixtures). Run 49068912743 on 66ed340 is green
 end to end.
