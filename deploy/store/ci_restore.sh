@@ -79,7 +79,7 @@ restore "cold, image built on the box" "$W/nobuild"
 
 if [[ $ROLE == standby ]]; then  # kill the primary: the standby must take over within down_polls x poll_s
   kill "$(cat "$W/peer.pid")"; t0=$(now)
-  until grep -q '"state": "active"' /srv/scs/ci-store/state/standby.json 2>/dev/null; do
+  until sudo grep -q '"state": "active"' /srv/scs/ci-store/state/standby.json 2>/dev/null; do
     [[ $(since "$t0") -lt 90 ]] || { echo "no takeover"; asroot docker compose -f "$REPO/deploy/store/compose.yaml" --profile standby logs standby; exit 1; }
     sleep 1
   done
