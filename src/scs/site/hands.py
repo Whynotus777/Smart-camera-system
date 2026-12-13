@@ -18,6 +18,9 @@ STRIDE = 8  # coarse scan step; promising windows are re-scored at half the step
 REFINE = 4
 KEEP = 6  # coarse hits refined per class
 MARGIN = 0.5  # a coarse score this far below the decision boundary still earns a refinement
+ITERS = 50000  # solver iterations: enough to converge, so the model does not depend on float rounding
+C = 10.0  # SVM misclassification cost
+GAMMA = 2.0  # RBF width, as a multiple of 1 / feature count
 PAD = 16  # px of a person box searched around it, so a hand just outside the box is still seen
 TRAIN_SEEDS = tuple(range(100, 124))  # never the eval seed (7)
 
@@ -106,8 +109,9 @@ class HandDetector:
             svm = cv2.ml.SVM_create()  # type: ignore[attr-defined]
             svm.setType(cv2.ml.SVM_C_SVC)
             svm.setKernel(cv2.ml.SVM_RBF)
-            svm.setC(10.0)
-            svm.setGamma(1.0 / x.shape[1])
+            svm.setC(C)
+            svm.setGamma(GAMMA / x.shape[1])
+            svm.setTermCriteria((cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, ITERS, 1e-3))
             svm.train(x, cv2.ml.ROW_SAMPLE, np.where(y == label, 1, -1).astype(np.int32))
             out.svms[label] = svm
         return out
