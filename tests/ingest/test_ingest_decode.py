@@ -30,6 +30,16 @@ def _need(backend: str) -> None:
     pytest.importorskip("cv2")
 
 
+def _need_nvdec(codec: str) -> None:
+    """Skip an NVDEC case on a box without a usable NVDEC decoder, instead of failing it."""
+    import av
+
+    try:
+        av.CodecContext.create(f"{'hevc' if codec == 'h265' else 'h264'}_cuvid", "r").open()
+    except Exception:  # noqa: BLE001 - any failure to open means no NVDEC
+        pytest.skip("NVDEC (cuvid) not available on this box")
+
+
 CASES = [pytest.param(b, c, d, marks=[pytest.mark.gpu] if d == "nvdec" else [], id=f"{b}-{c}-{d}")
          for b in ("gstreamer", "pyav") for c in ("h264", "h265") for d in ("software", "nvdec")]
 
@@ -37,6 +47,8 @@ CASES = [pytest.param(b, c, d, marks=[pytest.mark.gpu] if d == "nvdec" else [], 
 @pytest.mark.parametrize(("backend", "codec", "decode"), CASES)
 def test_file_decode_identity_and_tap(clips, backend, codec, decode):
     _need(backend)
+    if decode == "nvdec" and backend == "pyav":
+        _need_nvdec(codec)
     q = PacketQueue()
     src = FileSource(clips[codec], "camA", backend=backend, decode=decode, queue_size=1000)
     src.tap.subscribe(q)
@@ -68,6 +80,8 @@ def test_file_decode_identity_and_tap(clips, backend, codec, decode):
 def test_tap_complete_and_decodable_while_consumer_stalls(clips, tmp_path, backend, codec):
     """Acceptance: tap gets 100 % of packets while the analytics queue drops (consumer stalled)."""
     _need(backend)
+    if backend == "pyav":
+        _need_nvdec(codec)
     ffprobe = shutil.which("ffprobe") or pytest.skip("ffprobe not installed")
     q = PacketQueue()
     src = FileSource(clips[codec], "camA", backend=backend, decode="nvdec", queue_size=1, loop=True)

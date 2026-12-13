@@ -1,7 +1,7 @@
 name: jetson
 on:
   pull_request:
-    paths: ["deploy/store/Dockerfile.jetson", "deploy/store/ci_jetson.sh", ".github/workflows/jetson.yml"]
+    paths: ["deploy/store/Dockerfile.jetson", "deploy/store/ci_jetson.sh", "deploy/store/image_report.py", "deploy/store/image_baseline.json", "deploy/store/requirements-jetson*.txt", "deploy/store/lock_jetson.sh", ".github/workflows/jetson.yml"]
 jobs:
   image:  # arm64 build of the Jetson image; flaky by nature (NGC base, ffmpeg source build)
     runs-on: ubuntu-24.04-arm
