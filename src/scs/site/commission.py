@@ -24,11 +24,13 @@ from scs.app.source import FFMPEG
 from scs.contracts import CameraProfile
 from scs.ingest.urls import redact_text, url_from_env
 from scs.site import blur, blur_people, budget, clock, onboard, status
+from scs.site.audit import surviving_faces
 from scs.site.clips import default_blurrer
 from scs.site.config import StoreCamera, StoreConfig, check
 
 SCHEMA = "scs.commission/1"
 RULES = Path(__file__).resolve().parents[3] / "deploy" / "store" / "alerts" / "store-zero.rules.yml"
+FIGURE = Path(__file__).resolve().parents[3] / "tests" / "data" / "people" / "figure2.jpg"
 MIN_SELFTEST_H = 720
 MIN_DECODED = 15  # frames that must decode from each stream
 
@@ -290,11 +292,39 @@ def blur_selftest(cfg: StoreConfig, deps: Deps) -> Result:
         problems.append(f"the generated head was not pixelated (covered {share:.2f}, changed {changed:.2f})")
     if mosaic(closed, (0, 0, w, h)) < 0.8:
         problems.append("a failing detector did not blank the frame")
+    p = cfg.privacy
+    regions = [
+        (x0, y0, x1 - x0, y1 - y0)
+        for x0, y0, x1, y1 in map(lambda a: blur.padded(a[0], blur.PAD, out.shape), blurrer.active)
+    ]
+    if left := surviving_faces(out, regions, p.audit_conf):
+        problems.append(f"the audit found {len(left)} face(s) outside the pixelated regions")
+    fig = cv2.imread(str(FIGURE))  # an AI-generated figure (not a real person) whose face YuNet scores ~0.9
+    if fig is None:
+        problems.append(f"the generated figure {FIGURE.name} is missing")
+    else:
+        fh = h // 2
+        fig = cv2.resize(fig, (int(fig.shape[1] * fh / fig.shape[0]), fh))
+        broken = frame.copy()  # the same frame as a blurrer that does nothing would leave it
+        broken[:fh, : fig.shape[1]] = fig[:, :w]
+        if not surviving_faces(broken, (), p.audit_conf):
+            problems.append(
+                "the audit did not catch the generated face on the unblurred frame (broken blurrer)"
+            )
+        b2 = default_blurrer(cfg)
+        fixed = b2(broken.copy())
+        regs = [
+            (x0, y0, x1 - x0, y1 - y0)
+            for x0, y0, x1, y1 in map(lambda a: blur.padded(a[0], blur.PAD, fixed.shape), b2.active)
+        ]
+        if surviving_faces(fixed, regs, p.audit_conf):
+            problems.append("the audit found a face outside the pixelated regions of the blurred figure")
     return Result(
         "blur",
         "blur self-test",
         "fail" if problems else "pass",
-        "; ".join(problems) or f"generated head pixelated (covered {share:.2f}); fail-closed verified",
+        "; ".join(problems)
+        or f"head pixelated (covered {share:.2f}); fail-closed verified; audit clean, broken blurrer caught",
         {"covered": round(share, 2), "persons_seen": persons},
     )
 

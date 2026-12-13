@@ -24,6 +24,7 @@ from pathlib import Path
 from scs.site.clips import read_manifest
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
+from scs.site.quarantine import sweep_quarantine, whole_people
 from scs.site.recorder import list_segments
 
 DAY = 86400.0
@@ -48,7 +49,7 @@ def _day(name: str, fmt: str) -> float | None:
 
 def _clips(store_dir: Path) -> list[tuple[float, Path]]:
     """(UTC day start, path) for every clip, oldest first."""
-    dirs = [*(store_dir / "clips").glob("*"), *(store_dir / "quarantine").glob("*")]  # both age alike
+    dirs = list((store_dir / "clips").glob("*"))  # quarantined clips have their own, shorter limit
     days = [(day, d) for d in dirs if (day := _day(d.name, "%Y%m%d")) is not None]
     return sorted((day, p) for day, d in days for p in d.glob("*.mp4"))
 
@@ -128,4 +129,6 @@ def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = pr
     while not stop.is_set():
         if any(astuple(res := sweep(cfg, time.time(), log=log))):
             say(f"[retention] deleted {res}")
+        if any(astuple(q := sweep_quarantine(cfg, time.time(), say, log, lambda: whole_people(cfg)))):
+            say(f"[retention] quarantine {q}")
         stop.wait(cfg.retention.sweep_s)

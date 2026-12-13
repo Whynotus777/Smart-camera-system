@@ -66,6 +66,11 @@ def render(s: dict[str, Any]) -> str:
         g("scs_clips", "Clips by status.", n, status=status)
     g("scs_clips_quarantined_total", "Clips held back because a face survived the blur (post-blur audit).",
       s["clips"].get("quarantined", 0), "counter")
+    q = s.get("quarantine") or {}
+    g("scs_quarantine_purged_total", "Quarantined clips purged after their short retention.",
+      q.get("purged_total"), "counter")
+    g("scs_quarantine_clips", "Clips currently held in quarantine.", q.get("count"))
+    g("scs_quarantine_bytes", "Bytes currently held in quarantine.", q.get("bytes"))
     up = s["upload"]
     if up["backend"] != "off":
         g("scs_upload_age_seconds", "Seconds since the upload role's last pass.", up.get("age_s"))

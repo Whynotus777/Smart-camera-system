@@ -162,6 +162,8 @@ def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable
             rec["audit"] = {"every": p.audit_every, "sampled": res.sampled, "frames": res.frames,
                             "ms_per_frame": round(res.ms_per_frame, 1)}
         return rec
+    except Quarantined:
+        raise
     except BaseException:
         out.unlink(missing_ok=True)  # never leave an unblurred cut behind
         cut.unlink(missing_ok=True)

@@ -66,6 +66,8 @@ class Retention(_Cfg):
     disk_high_pct: float = Field(default=85, gt=0, lt=100)  # start evicting oldest footage
     disk_low_pct: float = Field(default=75, gt=0, lt=100)  # stop evicting
     sweep_s: float = Field(default=300, gt=0)  # how often the retention role runs a pass
+    quarantine_hours: float = Field(default=24, gt=0, le=72)  # quarantined clips hold faces: keep briefly
+    quarantine_reblur: bool = False  # try once to re-blur a quarantined clip with whole-person blur
 
     @model_validator(mode="after")
     def _watermarks(self) -> Retention:

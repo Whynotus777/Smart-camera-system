@@ -27,6 +27,7 @@ from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.hwdetect import read_state as read_detector
 from scs.site.hwvideo import read_state
+from scs.site.quarantine import stats as quarantine_stats
 from scs.site.recorder import newest_age
 from scs.site.retention import LEDGER
 from scs.site.standby import read_state as read_standby
@@ -46,6 +47,7 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
         live = {}
     live_age = now - live["ts"] if "ts" in live else None
     log = EventLog(root / "db" / "events.sqlite")
+    q = quarantine_stats(root)
     try:
         per_cam, per_hour, clips = log.per_camera(now - 3600), log.per_hour(now - 86400), log.clip_counts()
     finally:
@@ -97,7 +99,8 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
                      "evict_above_pct": cfg.retention.disk_high_pct},
             "clock": {"ntp_offset_s": clk.get("ntp_offset_s"), "ntp_synced": clk.get("ntp_synced"),
                       "checked_ts": clk.get("ts"), "issues": clock_issues},
-            "cameras": cams, "clips": clips, "events_per_hour": per_hour}
+            "cameras": cams, "clips": clips, "events_per_hour": per_hour,
+            "quarantine": q}
 
 
 def upload_state(cfg: StoreConfig, now: float) -> dict[str, Any]:
