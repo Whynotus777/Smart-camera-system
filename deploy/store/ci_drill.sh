@@ -33,6 +33,7 @@ fail() {
   echo "DRILL FAIL: $*"
   compose primary "$W/primary.env" logs --tail 30 || true
   compose standby "$W/standby.env" --profile standby logs --tail 30 || true
+  sudo find /srv/scs-standby /srv/scs -maxdepth 4 | head -40
   exit 1
 }
 
