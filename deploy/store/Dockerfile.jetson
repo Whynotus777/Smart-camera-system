@@ -39,7 +39,7 @@ ARG WITH_TORCH=1
 COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python
 RUN apt-get update && apt-get install -y -q --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN mkdir -p /opt/python RUN uv venv --python 3.10 /opt/venvRUN uv venv --python 3.10 /opt/venv uv venv --python 3.10 /opt/venv  # /opt/python stays empty: uv uses the base image's own 3.10
+RUN mkdir -p /opt/python && uv venv --python 3.10 /opt/venv  # /opt/python stays empty: uv uses the base image's own 3.10
 RUN if [ "$WITH_TORCH" = 1 ]; then \
         curl -fsSL "$TORCH_WHEEL" -o /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && echo "$TORCH_SHA256  /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl" | sha256sum -c - \
         && uv pip install --python /opt/venv --no-cache /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl; \
