@@ -12,7 +12,9 @@ RUN git clone --depth=1 https://github.com/Keylost/jetson-ffmpeg.git /src/jetson
     && cmake -S /src/jetson-ffmpeg -B /src/jetson-ffmpeg/build -DWITH_STUBS=ON \
     && cmake --build /src/jetson-ffmpeg/build -j"$(nproc)" && cmake --install /src/jetson-ffmpeg/build && ldconfig
 RUN git clone --depth=1 -b release/7.1 https://github.com/FFmpeg/FFmpeg.git /src/ffmpeg \
-    && /src/jetson-ffmpeg/ffpatch.sh /src/ffmpeg \
+    && cd /src/jetson-ffmpeg && ./ffpatch.sh /src/ffmpeg \
+    && export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig \
+    && pkg-config --cflags --libs nvmpi \
     && cd /src/ffmpeg && ./configure --prefix=/opt/ffmpeg --enable-gpl --enable-libx264 --enable-libx265 --enable-nvmpi \
     && make -j"$(nproc)" install
 
