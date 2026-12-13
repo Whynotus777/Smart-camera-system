@@ -110,10 +110,33 @@ tests:
         values: '2x30'
       - series: 'scs_shelf_events_total{store="t",type="pickup"}'
         values: '0+1x30'
+      - series: 'scs_store_open{store="s"}'
+        values: '1x30'
+      - series: 'scs_store_open{store="t"}'
+        values: '1x30'
     alert_rule_test:
       - eval_time: 4h
         alertname: StoreZeroNoShelfEvents
         exp_alerts:
           - exp_labels: {severity: warn, store: s}
             exp_annotations:
-              summary: "No shelf reach was classified at s in 3 h: check cameras, zones and the live role"
+              summary: "No shelf reach was classified at s in 3 open hours: check cameras, zones and the live role"
+
+  # a store with opening hours (open 08:00-23:00 here, the series starts at 23:00): flat overnight is quiet,
+  # flat for 3 h after opening fires
+  - interval: 10m
+    input_series:
+      - series: 'scs_shelf_events_total{store="h",type="pickup"}'
+        values: '7x80'
+      - series: 'scs_store_open{store="h"}'
+        values: '0x53 1x27'
+    alert_rule_test:
+      - eval_time: 8h50m
+        alertname: StoreZeroNoShelfEvents
+        exp_alerts: []
+      - eval_time: 12h40m
+        alertname: StoreZeroNoShelfEvents
+        exp_alerts:
+          - exp_labels: {severity: warn, store: h}
+            exp_annotations:
+              summary: "No shelf reach was classified at h in 3 open hours: check cameras, zones and the live role"

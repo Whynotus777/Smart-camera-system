@@ -3,20 +3,32 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
 import numpy as np
 import pytest
 
 from scs.contracts import Event, EventType
-from scs.site.config import StoreConfig, StoreZone, check
+from scs.site.config import Hours, StoreConfig, StoreZone, check
+from scs.site.eventlog import EventLog
 from scs.site.metrics import render
-from scs.site.shelf import SHELF_SCHEMA, ShelfChange, classify
+from scs.site.shelf import SHELF_SCHEMA, ShelfChange, align, classify
 from scs.site.shelf_eval import ZONES, evaluate, sprite
 
-# Measured on seed 7 (60 reaches, 640x360): pose path 1.00 everywhere; the box + motion path over-calls touch
-# (the arm's motion in the other zone the box also overlaps), so its touch gate is lower.
+# Measured on seed 7 (60 reaches per view, 640x360) and set just under it. The overhead gates are the honest
+# ones: the box + motion path barely finds overhead reaches (its hand proxy is weak top-down), so its recall
+# floors are low on purpose and only stop it getting worse.
 GATES = {
-    "pose": {"pickup": (0.9, 0.9), "put_back": (0.9, 0.9), "touch": (0.9, 0.9)},
-    "motion": {"pickup": (0.9, 0.9), "put_back": (0.9, 0.9), "touch": (0.5, 0.7)},
+    "front": {
+        "pose": {"pickup": (0.9, 0.9), "put_back": (0.9, 0.9), "touch": (0.9, 0.9)},
+        "motion": {"pickup": (0.9, 0.85), "put_back": (0.9, 0.9), "touch": (0.8, 0.5)},
+    },
+    "overhead": {
+        "pose": {"pickup": (0.8, 0.9), "put_back": (0.9, 0.9), "touch": (0.9, 0.7)},
+        "motion": {"pickup": (0.6, 0.15), "put_back": (0.6, 0.1), "touch": (0.9, 0.1)},
+    },
 }
 
 
@@ -105,18 +117,76 @@ def test_metrics_count_shelf_events_by_type_and_show_zero_types() -> None:
     assert 'scs_shelf_events_total{store="s",type="touch"} 0' in text
 
 
-@pytest.fixture(scope="module")
-def report() -> dict:
-    return evaluate(seed=7, n=60)
+@pytest.fixture(scope="module", params=["front", "overhead"])
+def report(request: pytest.FixtureRequest) -> dict:
+    return evaluate(seed=7, n=60, view=request.param)
 
 
 @pytest.mark.parametrize("path", ["pose", "motion"])
 def test_synthetic_eval_meets_its_precision_and_recall_gates(report: dict, path: str) -> None:
-    for action, (p_min, r_min) in GATES[path].items():
+    view = report["view"]
+    for action, (p_min, r_min) in GATES[view][path].items():
         got = report[path]["by_type"][action]
         print(
-            f"SHELF {path} {action} precision={got['precision']} recall={got['recall']} "
+            f"SHELF {view} {path} {action} precision={got['precision']} recall={got['recall']} "
             f"({got['n_pred']} predicted, {got['n_truth']} true) {report[path]['ms_per_frame']} ms/frame"
         )
-        assert got["precision"] >= p_min and got["recall"] >= r_min, (path, action, got)
+        assert got["precision"] >= p_min and got["recall"] >= r_min, (view, path, action, got)
     assert report[path]["ms_per_frame"] < 20
+
+
+def test_alignment_finds_a_large_nudge_coarse_to_fine() -> None:
+    a = cv2.GaussianBlur(
+        cv2.cvtColor(shelf([True, False, True, True, False, True]), cv2.COLOR_BGR2GRAY), (5, 5), 0
+    )
+    assert align(a.astype(np.float32), np.roll(a, (-5, 7), (0, 1)).astype(np.float32)) == (7, -5)
+
+
+def test_classification_runs_off_the_loop_and_drains_on_flush() -> None:
+    z = ZONES[0]
+    with ThreadPoolExecutor(1) as pool:
+        change = ShelfChange("store-x", "cam", ZONES, pool=pool)
+        img = np.full((360, 640, 3), 228, np.uint8)
+        reach = Event(
+            event_id="e1",
+            type=EventType.SHELF_INTERACTION,
+            camera_id="cam",
+            ts=1.0,
+            track_id=7,
+            zone_id=z.id,
+            confidence=0.9,
+            source="t",
+            data={"t_end": 2.0},
+        )
+        for _ in range(6):
+            change.update(img, set(), [])
+        change.update(img, {z.id}, [])
+        for _ in range(4):
+            change.update(img, set(), [reach] if _ == 0 else [])
+        (out,) = change.flush()
+    assert out.data["action"] == "touch" and out.data["shelf_event"]["track_id"] == 7
+
+
+def test_shelf_totals_survive_pruning(tmp_path: Path) -> None:
+    log = EventLog(tmp_path / "e.sqlite")
+    ev = Event(
+        event_id="e1",
+        type=EventType.ITEM_PICKUP,
+        camera_id="cam",
+        ts=1.0,
+        source="t",
+        data={"action": "pickup"},
+    )
+    log.add([ev, ev.model_copy(update={"event_id": "e2", "ts": 5.0})])
+    log.add([ev])  # a replay of a stored event is not a second pickup
+    log.prune(events_before=10.0)
+    assert log.shelf_counts() == {"pickup": 2}
+    log.close()
+    assert EventLog(tmp_path / "e.sqlite").shelf_counts() == {"pickup": 2}
+
+
+def test_opening_hours_default_to_24_7_and_wrap_midnight() -> None:
+    assert all(Hours().is_open(h, 30) for h in range(24))
+    day, night = Hours(open="08:00", close="23:00"), Hours(open="22:00", close="06:00")
+    assert day.is_open(8, 0) and not day.is_open(23, 0) and not day.is_open(3, 0)
+    assert night.is_open(23, 0) and night.is_open(5, 59) and not night.is_open(12, 0)

@@ -18,8 +18,10 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from scs.site import camconfig, metrics
 from scs.site import clock as clocks
@@ -53,6 +55,7 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
         shelf = log.shelf_counts()
     finally:
         log.close()
+    local = datetime.fromtimestamp(now, ZoneInfo(cfg.timezone))
     cams = []
     for c in cfg.cameras:
         age = newest_age(root, c.camera_id, now) if c.record else None
@@ -101,7 +104,8 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
             "clock": {"ntp_offset_s": clk.get("ntp_offset_s"), "ntp_synced": clk.get("ntp_synced"),
                       "checked_ts": clk.get("ts"), "issues": clock_issues},
             "cameras": cams, "clips": clips, "events_per_hour": per_hour,
-            "quarantine": q, "shelf_events": shelf}
+            "quarantine": q, "shelf_events": shelf,
+            "open": cfg.hours.is_open(local.hour, local.minute)}
 
 
 def upload_state(cfg: StoreConfig, now: float) -> dict[str, Any]:

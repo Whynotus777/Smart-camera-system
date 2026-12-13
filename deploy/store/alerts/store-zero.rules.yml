@@ -51,8 +51,11 @@ groups:
           summary: "A face survived the blur at {{ $labels.store }}: a clip was quarantined and not uploaded"
 
       - alert: StoreZeroNoShelfEvents
-        expr: sum by (store) (increase(scs_shelf_events_total[3h])) == 0
+        # only while the store has been open the whole window (site config hours; 24/7 by default)
+        expr: >-
+          sum by (store) (increase(scs_shelf_events_total[3h])) == 0
+          and on (store) min_over_time(scs_store_open[3h]) == 1
         for: 10m
         labels: {severity: warn}
         annotations:
-          summary: "No shelf reach was classified at {{ $labels.store }} in 3 h: check cameras, zones and the live role"
+          summary: "No shelf reach was classified at {{ $labels.store }} in 3 open hours: check cameras, zones and the live role"

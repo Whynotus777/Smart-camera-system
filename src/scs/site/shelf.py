@@ -1,11 +1,13 @@
 """What a reach did to the shelf: the zone's last quiet crop before a reach against the settled crop after it
-(aligned, diffed) calls pickup, put-back or touch with a confidence; plus a motion reach detector for cameras
-without pose. Events carry the versioned scs.site.shelf_event schema."""
+(aligned coarse-to-fine, diffed, off the frame loop) calls pickup, put-back or touch with a confidence;
+plus a motion reach detector for cameras without pose that credits motion to the zone nearest the reaching
+hand. Events carry the versioned scs.site.shelf_event schema."""
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Sequence
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -26,6 +28,7 @@ TOUCH_MAX = 0.012  # changed share of the zone below which nothing was moved
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
+REACH = 8  # px of camera nudge the alignment searches either way
 
 
 class ShelfEvent(BaseModel):
@@ -82,28 +85,49 @@ def content(bgr: np.ndarray, where: np.ndarray) -> float:
     return float(edges[where].mean() + sat[where].mean())
 
 
+def _cost(a: np.ndarray, b: np.ndarray, dx: int, dy: int, r: int) -> float:
+    """Mean grey difference between a and b shifted by (dx, dy), over a's interior r px from each edge."""
+    import cv2
+
+    h, w = a.shape
+    return float(cv2.absdiff(a[r : h - r, r : w - r], b[r + dy : h - r + dy, r + dx : w - r + dx]).mean())
+
+
+def align(g0: np.ndarray, g1: np.ndarray, reach: int = REACH) -> tuple[int, int]:
+    """The integer shift (dx, dy) within +/- reach px that best maps g1 onto g0: a search at quarter scale,
+    then a +/- 2 px refinement at full scale (phase correlation drifts on rows of near-identical products)."""
+    import cv2
+
+    s0, s1 = (cv2.resize(g, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA) for g in (g0, g1))
+    q = reach // 4
+    coarse = min(
+        ((x, y) for y in range(-q, q + 1) for x in range(-q, q + 1)),
+        key=lambda d: _cost(s0, s1, d[0], d[1], q),
+    )
+    fine = {
+        (max(-reach, min(reach, 4 * coarse[0] + x)), max(-reach, min(reach, 4 * coarse[1] + y)))
+        for y in range(-2, 3)
+        for x in range(-2, 3)
+    }
+    return min(fine, key=lambda d: _cost(g0, g1, d[0], d[1], reach))
+
+
 def classify(
     before: np.ndarray, after: np.ndarray, mask: np.ndarray | None = None, margin: int = 0
 ) -> tuple[Action, float, float]:
     """(type, confidence, changed share) from the zone before and after a reach. Crops carry margin px of
-    context: the after crop is aligned to the before crop by phase correlation over the whole crop, so a
-    camera nudge is not read as a moved product, and only the zone inside the margin is compared."""
+    context: the after crop is aligned to the before crop over the whole crop and its brightness matched, so
+    a camera nudge or a lighting step is not read as a moved product; only the zone inside the margin is
+    compared."""
     import cv2
 
     g0 = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
     g1 = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
-    # a camera nudge is a few whole pixels: try every integer shift in +/- 8 and keep the one that
-    # best matches the before crop (phase correlation drifts on a shelf of near-identical products)
-    best, dx, dy = float("inf"), 0, 0
-    for y in range(-8, 9):
-        for x in range(-8, 9):
-            shifted = np.roll(np.roll(g1, -y, 0), -x, 1)
-            cost = float(np.abs(shifted - g0).mean())
-            if cost < best:
-                best, dx, dy = cost, x, y
+    dx, dy = align(g0, g1)
     if dx or dy:
         after = np.roll(np.roll(after, -dy, 0), -dx, 1)
         g1 = np.roll(np.roll(g1, -dy, 0), -dx, 1)
+    g1 *= float(np.clip(np.median(g0) / max(1.0, float(np.median(g1))), 0.7, 1.4))  # a lighting step
     if margin:
         inner = (slice(margin, -margin), slice(margin, -margin))
         before, after, g0, g1 = before[inner], after[inner], g0[inner], g1[inner]
@@ -141,6 +165,8 @@ class ShelfChange:
     quiet: dict[str, deque[np.ndarray]] = field(default_factory=dict)
     before: dict[str, np.ndarray] = field(default_factory=dict)
     pending: list[_Pending] = field(default_factory=list)
+    pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
+    running: list[Future[Event]] = field(default_factory=list)
 
     def update(self, img: np.ndarray, busy: set[str], closed: Sequence[Event]) -> list[Event]:
         by_id = {z.id: z for z in self.zones}
@@ -151,6 +177,11 @@ class ShelfChange:
             if z.id not in busy and not any(p.event.zone_id == z.id for p in self.pending):
                 self.quiet.setdefault(z.id, deque(maxlen=LEAD_FRAMES)).append(crop(img, z, MARGIN))
         self.pending += [_Pending(e) for e in closed if e.zone_id in by_id]
+        for zid in [
+            z for z in self.before if z not in busy and all(p.event.zone_id != z for p in self.pending)
+        ]:
+            del self.before[zid]  # a reach that closed without an event leaves no stale before-crop
+        h, w = img.shape[:2]
         out, keep = [], []
         for p in self.pending:
             zid = p.event.zone_id or ""
@@ -162,17 +193,23 @@ class ShelfChange:
                 before = self.before.pop(zid, None)
             else:
                 before = self.before.get(zid)
-            out.append(self._finish(p.event, img, by_id[zid], before))
+            job = (p.event, by_id[zid], before, crop(img, by_id[zid], MARGIN), zone_mask(by_id[zid], w, h))
+            if self.pool is None:
+                out.append(self._finish(*job))
+            else:
+                self.running.append(self.pool.submit(self._finish, *job))
         self.pending = keep
+        out += [f.result() for f in self.running if f.done()]
+        self.running = [f for f in self.running if not f.done()]
         return out
 
-    def _finish(self, e: Event, img: np.ndarray, z: StoreZone, before: np.ndarray | None) -> Event:
-        after = crop(img, z, MARGIN)
+    def _finish(
+        self, e: Event, z: StoreZone, before: np.ndarray | None, after: np.ndarray, mask: np.ndarray
+    ) -> Event:
         if before is None or before.shape != after.shape:  # no quiet view before the reach: unknown change
             action, conf, changed = "touch", 0.0, 0.0
         else:
-            h, w = img.shape[:2]
-            action, conf, changed = classify(before, after, zone_mask(z, w, h), MARGIN)
+            action, conf, changed = classify(before, after, mask, MARGIN)
         shelf = ShelfEvent(
             store=self.store,
             camera=self.camera,
@@ -197,7 +234,9 @@ class ShelfChange:
     def flush(self, reaches: Sequence[Event] = ()) -> list[Event]:
         """Reconnect or shutdown: pending reaches (and those cut short) go out unclassified (action None), as
         no settled after-view exists; the clip and a labeler still decide them."""
-        out = [
+        done = [f.result() for f in self.running]  # classifications already under way finish first
+        self.running.clear()
+        out = done + [
             e.model_copy(update={"data": {**e.data, "action": None, "shelf_event": None}})
             for e in [*(p.event for p in self.pending), *reaches]
         ]
@@ -206,11 +245,22 @@ class ShelfChange:
         return out
 
 
+def _rect(z: StoreZone) -> tuple[float, float, float, float]:
+    xs, ys = [p[0] for p in z.polygon], [p[1] for p in z.polygon]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _gap(p: tuple[float, float], r: tuple[float, float, float, float]) -> float:
+    """Distance from a point to a rectangle (0 inside it)."""
+    return float(np.hypot(max(r[0] - p[0], 0, p[0] - r[2]), max(r[1] - p[1], 0, p[1] - r[3])))
+
+
 @dataclass
 class _Reach:
     streak_out: int = 0
     frames: int = 0  # frames the person box overlapped the zone
     moved: int = 0  # of those, frames with in-zone motion
+    inside: int = 0  # of those, frames with the hand inside the zone (a pass-through is not a reach)
     t_enter: float = 0.0
     t_last: float = 0.0
     track_id: int | None = None
@@ -233,24 +283,74 @@ class MotionInteractionDetector:
         self.camera_id, self.cfg, self.epoch, self.motion_min = camera_id, cfg, epoch, motion_min
         self.zones = [z for z in zones if z.type in cfg.zone_types]
         self.prev: dict[str, np.ndarray] = {}
+        self.prev_frame: np.ndarray | None = None
+        self.hand: dict[int | None, tuple[float, float]] = {}  # last hand proxy per anonymous track
+        self.owner: dict[int | None, str] = {}  # the zone each track is reaching into
+        self.covered: set[str] = set()
         self.reach = {z.id: _Reach() for z in self.zones}
 
     @property
     def busy(self) -> set[str]:
-        return {zid for zid, r in self.reach.items() if r.frames}
+        """Zones in a reach or under any person box: no quiet before/after view is taken from them."""
+        return {zid for zid, r in self.reach.items() if r.frames} | self.covered
+
+    def _hands(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> None:
+        """Box-path hand proxy: the moving pixels inside a person box farthest from the box centre (a reaching
+        hand is the far end of the motion), kept per track while the hand holds still."""
+        import cv2
+
+        g = cv2.GaussianBlur(
+            cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), None, fx=0.25, fy=0.25), (3, 3), 0
+        )
+        prev, self.prev_frame = self.prev_frame, g
+        if prev is None:
+            return
+        moving = cv2.absdiff(g, prev) > DIFF_LEVEL
+        h, w = g.shape
+        for t in tracks:
+            x0, y0, x1, y1 = normalize_bbox(t.bbox, frame)
+            ys, xs = np.nonzero(moving[int(y0 * h) : int(y1 * h) + 1, int(x0 * w) : int(x1 * w) + 1])
+            if len(xs) < 3:
+                continue
+            xs, ys = (xs + int(x0 * w)) / w, (ys + int(y0 * h)) / h
+            d = np.hypot(xs - (x0 + x1) / 2, ys - (y0 + y1) / 2)
+            far = d >= np.quantile(d, 0.9)
+            self.hand[t.track_id] = (float(xs[far].mean()), float(ys[far].mean()))
 
     def update(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> list[Event]:
         import cv2
 
+        self._hands(frame, img, tracks)
+        rects = {z.id: _rect(z) for z in self.zones}
+        owner: dict[int | None, str] = {}  # each track reaches into exactly one overlapping zone
+        covered: set[str] = set()
+        for t in tracks:
+            box = normalize_bbox(t.bbox, frame)
+            touching = [z for z, r in rects.items() if self._overlaps(box, r)]
+            covered.update(touching)
+            if not touching:
+                continue
+            x0, y0, x1, y1 = box  # no motion yet: the box edge nearest a touching zone stands in for the hand
+            edges = (((x0 + x1) / 2, y0), ((x0 + x1) / 2, y1), (x0, (y0 + y1) / 2), (x1, (y0 + y1) / 2))
+            at = self.hand.get(t.track_id) or min(
+                edges, key=lambda p: min(_gap(p, rects[z]) for z in touching)
+            )
+            best, cur = min(touching, key=lambda zid: _gap(at, rects[zid])), self.owner.get(t.track_id)
+            if cur in touching and not _gap(at, rects[best]) == 0 < _gap(at, rects[cur]):
+                best = cur  # sticky: a reach changes zone only once the hand is inside the other one
+            owner[t.track_id] = best
+        self.owner, self.covered = owner, covered
         out = []
         for z in self.zones:
             g = cv2.GaussianBlur(cv2.cvtColor(crop(img, z), cv2.COLOR_BGR2GRAY), (5, 5), 0)
             prev, self.prev[z.id] = self.prev.get(z.id), g
             motion = 0.0 if prev is None else float((cv2.absdiff(g, prev) > DIFF_LEVEL).mean())
-            xs, ys = [p[0] for p in z.polygon], [p[1] for p in z.polygon]
-            rect = (min(xs), min(ys), max(xs), max(ys))
             near = [
-                t for t in tracks if t.state != "lost" and self._overlaps(normalize_bbox(t.bbox, frame), rect)
+                t
+                for t in tracks
+                if t.state != "lost"
+                and self._overlaps(normalize_bbox(t.bbox, frame), rects[z.id])
+                and owner.get(t.track_id, z.id) == z.id
             ]
             r = self.reach[z.id]
             if near:
@@ -259,11 +359,13 @@ class MotionInteractionDetector:
                 r.frames, r.streak_out, r.t_last = r.frames + 1, 0, frame.ts
                 if motion >= self.motion_min:
                     r.moved, r.motion_sum = r.moved + 1, r.motion_sum + motion
+                hand = self.hand.get(near[0].track_id)
+                r.inside += int(hand is not None and _gap(hand, rects[z.id]) == 0)
                 continue
             if r.frames:
                 r.streak_out += 1
                 if r.streak_out >= self.cfg.exit_frames:
-                    if r.moved >= self.cfg.enter_frames:
+                    if r.moved >= self.cfg.enter_frames and r.inside >= self.cfg.enter_frames:
                         out.append(self._event(z, r))
                     self.reach[z.id] = _Reach()
         return out
@@ -299,7 +401,9 @@ class MotionInteractionDetector:
 
     def flush(self) -> list[Event]:
         out = [
-            self._event(z, r) for z in self.zones if (r := self.reach[z.id]).moved >= self.cfg.enter_frames
+            self._event(z, r)
+            for z in self.zones
+            if (r := self.reach[z.id]).moved >= self.cfg.enter_frames and r.inside >= self.cfg.enter_frames
         ]
         self.reach = {z.id: _Reach() for z in self.zones}
         return out

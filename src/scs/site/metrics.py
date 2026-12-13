@@ -68,8 +68,9 @@ def render(s: dict[str, Any]) -> str:
       s["clips"].get("quarantined", 0), "counter")
     shelf = s.get("shelf_events") or {}
     for action in ("pickup", "put_back", "touch"):  # every type always present, so 'no events' is visible
-        g("scs_shelf_events_total", "Classified shelf reaches still in the event log, by type.",
+        g("scs_shelf_events_total", "Classified shelf reaches since the event log began (pruning keeps it).",
           shelf.get(action, 0), "counter", type=action)
+    g("scs_store_open", "1 inside the store's configured opening hours, else 0.", int(s.get("open", True)))
     q = s.get("quarantine") or {}
     g("scs_quarantine_purged_total", "Quarantined clips purged after their short retention.",
       q.get("purged_total"), "counter")

@@ -21,6 +21,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,7 @@ class LiveService:
                  estimator: TopDownPoseEstimator | None, log: EventLog) -> None:
         self.cfg, self.detector, self.estimator, self.log = cfg, detector, estimator, log
         self.tracker_factory = tracker_factory
+        self.shelf_pool = ThreadPoolExecutor(1, "shelf")  # before/after classification, off the frame loop
         self.gate_types = frozenset(cfg.interaction.zone_types)
         self.cams = {c.camera_id: self._fresh(c, 0) for c in cfg.cameras if c.analytics}
 
@@ -70,7 +72,8 @@ class LiveService:
                            LivePoseSmoother() if pose_on else None,
                            ShelfInteractionDetector(cam.camera_id, zones, ic, epoch) if pose_on else None,
                            None if pose_on else MotionInteractionDetector(cam.camera_id, zones, ic, epoch),
-                           ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version),
+                           ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version,
+                                       pool=self.shelf_pool),
                            ZoneDwell(cam.camera_id, zones, epoch))
 
     def due(self, ref: FrameRef) -> bool:

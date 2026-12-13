@@ -1,6 +1,6 @@
-"""Synthetic shelf-interaction eval: a generated figure (composited, not a real person) reaches into two shelf
-zones of procedurally drawn product sprites and picks up, puts back or only touches; scores both reach paths
-(pose keypoints, person box plus motion) for precision and recall per type and the cost per frame."""
+"""Synthetic shelf-interaction eval in two views: front-on (a generated figure, not a real person) and
+overhead (a drawn head and shoulders leaning over deep-stacked shelf tops, with glare and lighting steps).
+Each view scores pose and box+motion paths for precision, recall and cost per frame."""
 
 from __future__ import annotations
 
@@ -78,6 +78,24 @@ class Scene:
             int(z.polygon[2][1] * H),
         )
 
+    zones = ZONES
+
+    def person_x(self, rng: np.random.Generator, zone: StoreZone | None = None) -> int:
+        return int(0.60 * W) + int(rng.integers(0, 30))
+
+    @staticmethod
+    def shoulder(px: int) -> tuple[int, int]:
+        return px + 10, int(0.68 * H) - 120
+
+    def wrist(self, aim: tuple[float, float], px: int) -> tuple[int, int]:
+        """Where to draw the wrist so the pose detector's extended hand lands on aim."""
+        elbow = ((px + 25 + aim[0]) / 2, aim[1])
+        k = Interaction().hand_extend
+        return int((aim[0] + k * elbow[0]) / (1 + k)), int((aim[1] + k * elbow[1]) / (1 + k))
+
+    def entered(self, aim: tuple[float, float], z: StoreZone) -> bool:
+        return aim[0] < self.rect(z)[2]
+
     def slot_size(self, z: StoreZone) -> tuple[int, int]:
         x0, y0, x1, y1 = self.rect(z)
         return (x1 - x0) // SLOTS - 6, y1 - y0 - 14
@@ -129,15 +147,139 @@ class Scene:
         return np.clip(noisy, 0, 255).astype(np.uint8), box, kps
 
 
-def episodes(seed: int, n: int):  # noqa: ANN201 (a generator of frames and the truth they carry)
+OVERHEAD = [  # shelf tops from a ceiling camera; aisle down the middle, shelves left and right
+    StoreZone(id="s1", type="shelf", polygon=[(0.04, 0.12), (0.34, 0.12), (0.34, 0.72), (0.04, 0.72)]),
+    StoreZone(id="s2", type="shelf", polygon=[(0.66, 0.12), (0.96, 0.12), (0.96, 0.72), (0.66, 0.72)]),
+]
+DEPTH = 3  # products stacked front to back per slot; a reach takes or returns the front one
+
+
+class OverheadScene(Scene):
+    """Top-down: each slot holds DEPTH product tops (the back ones stay), a drawn head and shoulders lean in
+    over the shelf front during a reach, glare comes and goes and the lights step up or down."""
+
+    zones = OVERHEAD
+
+    def __init__(self, rng: np.random.Generator) -> None:
+        import cv2
+
+        self.rng = rng
+        base = np.full((H, W, 3), (120, 125, 130), np.uint8)  # aisle floor
+        for z in self.zones:
+            x0, y0, x1, y1 = self.rect(z)
+            base[y0:y1, x0:x1] = (200, 204, 206)  # shelf top
+            cv2.rectangle(base, (x0, y1 - 3), (x1, y1), (60, 50, 40), -1)  # shelf front edge
+            for i in range(SLOTS):
+                for d in range(DEPTH - 1):  # the stack behind the front product
+                    x, y = self.slot_xy(z, i, d)
+                    s = sprite(rng, *self.slot_size(z))
+                    base[y : y + s.shape[0], x : x + s.shape[1]] = s
+        self.base = base
+        self.slots = {
+            z.id: [sprite(rng, *self.slot_size(z)) if rng.random() < 0.7 else None for _ in range(SLOTS)]
+            for z in self.zones
+        }
+        self.shirt = tuple(int(c) for c in rng.integers(40, 200, 3))
+        self.lean = 0.0
+        self.glare: tuple[int, int] | None = None
+        self.light = 1.0
+
+    def person_x(self, rng: np.random.Generator, zone: StoreZone | None = None) -> int:
+        """Stand in the aisle, a little toward the target shelf so the reach never crosses the other one."""
+        mid = int(0.47 * W) + int(rng.integers(0, int(0.06 * W)))  # shoulders stay clear of both shelves
+        if zone is None:
+            return mid
+        return mid - 25 if zone.id == "s1" else mid + 25
+
+    @staticmethod
+    def shoulder(px: int) -> tuple[int, int]:
+        return px, int(0.55 * H)
+
+    def wrist(self, aim: tuple[float, float], px: int) -> tuple[int, int]:
+        sx, sy = self.shoulder(px)  # elbow drawn halfway: solve wrist + k * (wrist - elbow) = aim
+        k = Interaction().hand_extend / 2
+        return int((aim[0] + k * sx) / (1 + k)), int((aim[1] + k * sy) / (1 + k))
+
+    def entered(self, aim: tuple[float, float], z: StoreZone) -> bool:
+        x0, _, x1, _ = self.rect(z)
+        return x0 <= aim[0] <= x1
+
+    def slot_size(self, z: StoreZone) -> tuple[int, int]:
+        x0, y0, x1, y1 = self.rect(z)
+        return (x1 - x0) // SLOTS - 6, (y1 - y0) // DEPTH - 6
+
+    def slot_xy(self, z: StoreZone, i: int, depth: int = DEPTH - 1) -> tuple[int, int]:
+        x0, y0, x1, y1 = self.rect(z)
+        return x0 + i * ((x1 - x0) // SLOTS) + 3, y0 + depth * ((y1 - y0) // DEPTH) + 3
+
+    def render(
+        self,
+        person_x: int | None,
+        hand: tuple[int, int] | None,
+        carry: np.ndarray | None,
+        shift: tuple[int, int],
+    ) -> tuple[np.ndarray, tuple[int, int, int, int] | None, list]:
+        import cv2
+
+        img = self.base.copy()
+        for z in self.zones:
+            for i, s in enumerate(self.slots[z.id]):
+                if s is not None:
+                    x, y = self.slot_xy(z, i)
+                    img[y : y + s.shape[0], x : x + s.shape[1]] = s
+        box, kps = None, []
+        if person_x is not None:
+            sx, sy = self.shoulder(person_x)
+            self.lean = 0.5 * self.lean + 0.5 * (1.0 if hand is not None else 0.0)
+            cy = sy - int(95 * self.lean)  # leaning in: the head and shoulders cover the shelf front
+            cv2.ellipse(img, (sx, cy), (62, 26), 0, 0, 360, self.shirt, -1)
+            cv2.circle(img, (sx, cy - 6), 21, (45, 40, 38), -1)  # top of the head: hair, never a face
+            x1, y1, x2, y2 = sx - 62, cy - 27, sx + 62, min(H, cy + 26)
+            kps = [(float(sx), float(cy - 6), 0.9)] * 17
+            if hand is not None:
+                arm = (sx - 40, cy)
+                elbow = ((arm[0] + hand[0]) // 2, (arm[1] + hand[1]) // 2)
+                cv2.line(img, arm, elbow, self.shirt, 13)
+                cv2.line(img, elbow, hand, (120, 150, 200), 9)
+                cv2.circle(img, hand, 9, (120, 150, 200), -1)
+                if carry is not None:
+                    ch, cw = carry.shape[:2]
+                    hx, hy = max(0, hand[0] - cw // 2), max(0, hand[1] - ch // 2)
+                    img[hy : hy + ch, hx : hx + cw] = carry[: H - hy, : W - hx]
+                x1, y1 = min(x1, hand[0] - 12), min(y1, hand[1] - 12)
+                x2 = max(x2, hand[0] + 12)
+                kps[7] = (*elbow, 0.9)
+                kps[9] = (hand[0] + self.rng.normal(0, 2), hand[1] + self.rng.normal(0, 2), 0.9)
+            box = (max(0, x1), max(0, y1), min(W, x2), y2)
+        if self.rng.random() < 0.02:  # glare from a lamp or the fridge door comes or goes
+            z = self.zones[int(self.rng.integers(0, 2))]
+            x0, y0, x1, y1 = self.rect(z)
+            self.glare = (
+                None if self.glare else (int(self.rng.integers(x0, x1)), int(self.rng.integers(y0, y1)))
+            )
+        if self.rng.random() < 0.02:  # a lighting step that stays
+            self.light = float(np.clip(self.light + self.rng.choice([-0.12, 0.12]), 0.8, 1.2))
+        lit = np.roll(img, shift, axis=(0, 1)).astype(np.float32) * self.light
+        if self.glare:
+            yy, xx = np.mgrid[0:H, 0:W]
+            gx, gy = self.glare
+            lit += 70 * np.exp(-((xx - gx) ** 2 + (yy - gy) ** 2) / (2 * 22.0**2))[..., None]
+        noisy = lit * (1 + self.rng.normal(0, 0.02)) + self.rng.normal(0, 2.5, lit.shape)
+        return np.clip(noisy, 0, 255).astype(np.uint8), box, kps
+
+
+SCENES = {"front": Scene, "overhead": OverheadScene}
+
+
+def episodes(seed: int, n: int, view: str = "front"):  # noqa: ANN201 (a generator of frames and the truth they carry)
     """Frames (ts, image, person box, keypoints) for n reaches, and their ground truth."""
     rng = np.random.default_rng(seed)
-    scene = Scene(rng)
+    scene = SCENES[view](rng)
     truth: list[Truth] = []
     frames = []
     t = 0.0
     for _ in range(n):
-        z = ZONES[int(rng.integers(0, 2))]
+        z = scene.zones[int(rng.integers(0, 2))]
         slots = scene.slots[z.id]
         full = [i for i, s in enumerate(slots) if s is not None]
         empty = [i for i, s in enumerate(slots) if s is None]
@@ -148,7 +290,7 @@ def episodes(seed: int, n: int):  # noqa: ANN201 (a generator of frames and the 
         sx, sy = scene.slot_xy(z, i)
         sw, sh = scene.slot_size(z)
         target = (sx + sw // 2, sy + sh // 2)
-        px = int(0.60 * W) + int(rng.integers(0, 30))
+        px = scene.person_x(rng, z)
         held = sprite(rng, sw, sh) if kind == "put_back" else None
         shift = (0, 0)
         steps = [("idle", None)] * 5 + [("in", k / 4) for k in range(1, 5)] + [("hold", 1.0)] * 4
@@ -161,12 +303,10 @@ def episodes(seed: int, n: int):  # noqa: ANN201 (a generator of frames and the 
                 slots[i], held = held, None
             hand = None
             if frac is not None:
-                start = (px + 10, int(0.68 * H) - 120)
+                start = scene.shoulder(px)
                 aim = (start[0] + (target[0] - start[0]) * frac, start[1] + (target[1] - start[1]) * frac)
-                elbow = ((px + 25 + aim[0]) / 2, aim[1])  # the detector extends the forearm by hand_extend
-                k = Interaction().hand_extend
-                hand = (int((aim[0] + k * elbow[0]) / (1 + k)), int((aim[1] + k * elbow[1]) / (1 + k)))
-                if aim[0] < scene.rect(z)[2]:
+                hand = scene.wrist(aim, px)
+                if scene.entered(aim, z):
                     t_start = t if t_start is None else t_start
                     t_end = t
             if rng.random() < 0.03:
@@ -179,11 +319,13 @@ def episodes(seed: int, n: int):  # noqa: ANN201 (a generator of frames and the 
     return frames, truth
 
 
-def run(path: str, frames: list, cfg: Interaction) -> tuple[list[Event], float]:
+def run(
+    path: str, frames: list, cfg: Interaction, zones: list[StoreZone] = ZONES
+) -> tuple[list[Event], float]:
     """Events from one reach path over the frames, and the analysis cost in ms per frame."""
-    pose_det = ShelfInteractionDetector("cam", ZONES, cfg)
-    motion = MotionInteractionDetector("cam", ZONES, cfg)
-    change = ShelfChange("synthetic", "cam", ZONES)
+    pose_det = ShelfInteractionDetector("cam", zones, cfg)
+    motion = MotionInteractionDetector("cam", zones, cfg)
+    change = ShelfChange("synthetic", "cam", zones)
     out: list[Event] = []
     spent = 0.0
     for k, (ts, img, box, kps) in enumerate(frames):
@@ -232,20 +374,21 @@ def score(events: list[Event], truth: list[Truth]) -> dict[str, dict[str, float]
     }
 
 
-def evaluate(seed: int = 7, n: int = 60) -> dict:
-    frames, truth = episodes(seed, n)
+def evaluate(seed: int = 7, n: int = 60, view: str = "front") -> dict:
+    frames, truth = episodes(seed, n, view)
     cfg = Interaction()
     report: dict = {
         "schema": "scs.site.shelf_eval/1",
         "episodes": n,
         "frames": len(frames),
         "size": f"{W}x{H}",
+        "view": view,
     }
     for path in ("pose", "motion"):
-        events, ms = run(path, frames, cfg)
+        events, ms = run(path, frames, cfg, SCENES[view].zones)
         report[path] = {"ms_per_frame": round(ms, 2), "events": len(events), "by_type": score(events, truth)}
     return report
 
 
 if __name__ == "__main__":
-    print(json.dumps(evaluate(), indent=1))
+    print(json.dumps([evaluate(view=v) for v in SCENES], indent=1))

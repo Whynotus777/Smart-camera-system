@@ -32,6 +32,7 @@ CREATE INDEX IF NOT EXISTS clips_status ON clips(status, t1);
 CREATE TABLE IF NOT EXISTS people (
   camera_id TEXT NOT NULL, ts REAL NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL, boxes TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS people_cam_ts ON people(camera_id, ts);
+CREATE TABLE IF NOT EXISTS shelf_totals (type TEXT PRIMARY KEY, n INTEGER NOT NULL);
 """
 
 
@@ -50,7 +51,11 @@ class EventLog:
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
+        fresh = not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='shelf_totals'").fetchone()
         self.db.executescript(SCHEMA)
+        if fresh:  # an older log: start the totals from the shelf events it still holds
+            self.db.execute("INSERT INTO shelf_totals SELECT json_extract(json, '$.data.action') AS a, "
+                            "COUNT(*) FROM events WHERE a IS NOT NULL GROUP BY a")
         self.people_writes = 0
 
     @contextmanager
@@ -73,6 +78,9 @@ class EventLog:
                                  (e.event_id, e.ts, e.camera_id, e.type.value, e.zone_id, e.track_id,
                                   e.model_dump_json()))
                 new += cur.rowcount
+                if cur.rowcount and (action := e.data.get("action")):
+                    db.execute("INSERT INTO shelf_totals VALUES (?, 1) "
+                               "ON CONFLICT(type) DO UPDATE SET n = n + 1", (action,))
                 if e.event_id in clip_windows:
                     t0, t1 = clip_windows[e.event_id]
                     db.execute("INSERT OR IGNORE INTO clips(event_id, camera_id, t0, t1, updated) "
@@ -123,10 +131,9 @@ class EventLog:
                         (reason[:500], str(path), time.time(), event_id))
 
     def shelf_counts(self) -> dict[str, int]:
-        """Classified shelf events (pickup, put_back, touch) among the events still kept, by type."""
-        rows = self.db.execute("SELECT json_extract(json, '$.data.action') AS a, COUNT(*) FROM events "
-                               "WHERE a IS NOT NULL GROUP BY a")
-        return dict(rows.fetchall())
+        """Classified shelf events (pickup, put_back, touch) ever logged, by type: a running total that
+        pruning old events does not lower, so the Prometheus counter never looks reset."""
+        return dict(self.db.execute("SELECT type, n FROM shelf_totals").fetchall())
 
     def clip_counts(self) -> dict[str, int]:
         return dict(self.db.execute("SELECT status, COUNT(*) FROM clips GROUP BY status").fetchall())

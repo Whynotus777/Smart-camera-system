@@ -103,6 +103,19 @@ class Privacy(_Cfg):
     blur_detector: Literal["auto", "cpu", "opencv-cuda", "onnxruntime-cuda"] = "auto"
 
 
+class Hours(_Cfg):
+    """Opening hours in the site timezone (HH:MM, close may pass midnight); default 24/7 (a 7-Eleven)."""
+
+    open: str = Field(default="00:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    close: str = Field(default="24:00", pattern=r"^(([01]\d|2[0-3]):[0-5]\d|24:00)$")
+
+    def is_open(self, hour: int, minute: int) -> bool:
+        o, c, m = (int(t[:2]) * 60 + int(t[3:]) for t in (self.open, self.close, f"{hour:02d}:{minute:02d}"))
+        if o == c or (o, c) == (0, 1440):
+            return True
+        return o <= m < c if o < c else m >= o or m < c
+
+
 class Interaction(_Cfg):
     zone_types: list[ZoneType] = Field(default_factory=lambda: [ZoneType.SHELF, ZoneType.HIGH_VALUE])
     wrist_min_conf: float = Field(default=0.3, ge=0, le=1)
@@ -195,6 +208,7 @@ class StoreConfig(SiteConfig):
     recording: Recording = Recording()
     retention: Retention = Retention()
     privacy: Privacy = Privacy()
+    hours: Hours = Hours()
     interaction: Interaction = Interaction()
     inference: Inference = Inference()
     dashboard: Dashboard = Dashboard()
