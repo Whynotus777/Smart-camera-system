@@ -41,3 +41,15 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  detector-parity:  # D-FINE exported to ONNX must match PyTorch on CPU (the TensorRT build starts from that ONNX file)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.11 && uv pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -e ".[dev,perception]" torch transformers onnx onnxruntime
+      - uses: actions/cache@v4  # the pinned HF weights
+        with:
+          path: ~/.cache/huggingface
+          key: hf-dfine-${{ hashFiles('src/scs/perception/detect_dfine.py') }}
+      - run: uv run --no-sync pytest -m data tests/perception/test_detect_onnx_parity.py -s

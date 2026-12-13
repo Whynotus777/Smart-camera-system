@@ -14,7 +14,7 @@ Objects365, whose terms we haven't cleared, so we don't use them).
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from scs.perception.detect import BatchedDetector, DetectorConfig
+from scs.perception.detect_backends import ORDER, OrtRunner, TorchRunner, pick_runner
 from scs.perception.detect_trt import BatchProfile, TrtRunner, build_engine
 
 if TYPE_CHECKING:
@@ -119,14 +120,17 @@ def _traceable_len() -> Iterator[None]:
         del mdf.len  # type: ignore[attr-defined]
 
 
-def export_dfine(
+def export_dfine_onnx(
     hf_id: str = HF_ID,
     out_dir: Path = MODELS / "dfine-s",
     revision: str | None = None,
     profile: BatchProfile | None = None,
     person: int = PERSON,
-) -> Path:
-    """HF checkpoint (or a local fine-tuned dir) → ONNX (dynamic batch) → TRT FP16 engine."""
+) -> tuple[Path, int]:
+    """HF checkpoint (or a local fine-tuned dir) → ONNX, dynamic batch; returns the file and the fixes made.
+
+    CPU-only, so CI can export it and compare it with PyTorch; the TensorRT build starts from this file.
+    """
     import torch
     from transformers import DFineForObjectDetection
 
@@ -147,7 +151,19 @@ def export_dfine(
             dynamo=False,
             dynamic_axes={"pixel_values": {0: "batch"}, "scores": {0: "batch"}, "boxes": {0: "batch"}},
         )
-    fixed = _fp16_safe_anchor_sentinels(onnx)
+    return onnx, _fp16_safe_anchor_sentinels(onnx)
+
+
+def export_dfine(
+    hf_id: str = HF_ID,
+    out_dir: Path = MODELS / "dfine-s",
+    revision: str | None = None,
+    profile: BatchProfile | None = None,
+    person: int = PERSON,
+) -> Path:
+    """HF checkpoint (or a local fine-tuned dir) → ONNX (dynamic batch) → TRT BF16 engine."""
+    profile = profile or BatchProfile()
+    onnx, fixed = export_dfine_onnx(hf_id, out_dir, revision, profile, person)
     # BF16, not FP16: on TRT 10.16 / sm_120 the FP16 (and even FP32/TF32) dynamic-batch engines
     # returned wrong results at batch > 1; BF16 + FP32 decoder arithmetic matched PyTorch at every
     # batch size (T03 report, "D-FINE engine numerics"). Same tensor-core speed as FP16 on Blackwell.
@@ -172,15 +188,29 @@ def export_dfine(
 
 
 class DFineDetector(BatchedDetector):
+    """`backend="trt"` (default) loads the engine; `"auto"` tries TensorRT, ONNX Runtime, PyTorch."""
+
     def __init__(
         self,
         engine: str | Path = MODELS / "dfine-s" / "dfine_bf16_b16.engine",
         cfg: DetectorConfig | None = None,
+        backend: str = "trt",
     ) -> None:
         # D-FINE is trained on stretched 640x640 inputs, not letterboxed ones.
         super().__init__(cfg or DetectorConfig(resize_mode="stretch"))
-        self.runner = TrtRunner(Path(engine), self.cfg.device)
-        self.model_id = f"dfine:{Path(engine).parent.name}/{Path(engine).stem}"
+        engine = Path(engine)
+        self.model_id = f"dfine:{engine.parent.name}/{engine.stem}"
+        if backend == "trt":
+            self.runner = TrtRunner(engine, self.cfg.device)
+            return
+        dev, size = self.cfg.device, self.cfg.input_size
+        makers: dict[str, Callable[[], Any]] = {
+            "trt": lambda: TrtRunner(engine, dev),
+            "onnx": lambda: OrtRunner(engine.parent / "dfine.onnx", dev),
+            "torch": lambda: TorchRunner(HF_ID, HF_REVISION, PERSON, size, dev),
+        }
+        self.runner, self.backend = pick_runner(makers, ORDER if backend == "auto" else (backend,))
+        self.model_id += f":{self.backend}"
 
     def _infer(self, x: Tensor) -> list[np.ndarray]:
         import torch

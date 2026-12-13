@@ -17,7 +17,9 @@ def test_dry_run_reports_every_check(tmp_path: Path):
                           capture_output=True, text=True, timeout=120)
     report = json.loads((tmp_path / "state/bringup.json").read_text())
     assert [c["check"] for c in report["checks"]] == [
-        "nvidia-runtime", "torch-cuda", "hevc-decode", "rtsp", "restore-standby", "failover-drill"]
+        "nvidia-runtime", "torch-cuda", "hevc-decode", "detector-engine", "rtsp", "restore-standby",
+        "failover-drill",
+    ]
     assert report["dry_run"] is True and proc.returncode == 0 and report["passed"]
     assert next(c for c in report["checks"] if c["check"] == "restore-standby")["result"] == "PASS"
 
