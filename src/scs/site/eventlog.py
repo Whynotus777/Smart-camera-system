@@ -8,6 +8,7 @@ idempotent (`INSERT OR IGNORE`). WAL mode lets the status page read while the li
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections.abc import Iterable, Iterator
@@ -17,6 +18,7 @@ from pathlib import Path
 
 from scs.contracts import Event
 
+PEOPLE_KEEP_S = 86400.0  # a clip is exported within minutes; a day covers a long outage
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
   event_id TEXT PRIMARY KEY, ts REAL NOT NULL, camera_id TEXT NOT NULL, type TEXT NOT NULL,
@@ -27,6 +29,9 @@ CREATE TABLE IF NOT EXISTS clips (
   t0 REAL NOT NULL, t1 REAL NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
   path TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, updated REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS clips_status ON clips(status, t1);
+CREATE TABLE IF NOT EXISTS people (
+  camera_id TEXT NOT NULL, ts REAL NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL, boxes TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS people_cam_ts ON people(camera_id, ts);
 """
 
 
@@ -46,6 +51,7 @@ class EventLog:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        self.people_writes = 0
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
@@ -72,6 +78,19 @@ class EventLog:
                     db.execute("INSERT OR IGNORE INTO clips(event_id, camera_id, t0, t1, updated) "
                                "VALUES (?,?,?,?,?)", (e.event_id, e.camera_id, t0, t1, now))
         return new
+
+    def add_people(self, camera_id: str, ts: float, w: int, h: int, boxes: list[tuple[float, ...]]) -> None:
+        """Person boxes (x1 y1 x2 y2, main-stream pixels) from one analysed frame, anonymous and kept
+        PEOPLE_KEEP_S, so clip export can blur heads without a second detection."""
+        self.db.execute("INSERT INTO people VALUES (?,?,?,?,?)", (camera_id, ts, w, h, json.dumps(boxes)))
+        self.people_writes += 1
+        if self.people_writes % 500 == 0:
+            self.db.execute("DELETE FROM people WHERE ts < ?", (ts - PEOPLE_KEEP_S,))
+
+    def people_between(self, camera_id: str, t0: float, t1: float) -> list[tuple[float, int, int, list]]:
+        rows = self.db.execute("SELECT ts, w, h, boxes FROM people WHERE camera_id=? AND ts BETWEEN ? AND ?",
+                               (camera_id, t0, t1)).fetchall()
+        return [(ts, w, h, json.loads(b)) for ts, w, h, b in rows]
 
     def event(self, event_id: str) -> Event:
         row = self.db.execute("SELECT json FROM events WHERE event_id=?", (event_id,)).fetchone()

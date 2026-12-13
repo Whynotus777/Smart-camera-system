@@ -15,7 +15,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv python install ${{ matrix.python }}
       - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg zstd  # real video for recorder/clip tests; zstd unpacks MinIO
-      - run: uv sync --frozen --python ${{ matrix.python }} --extra dev --extra perception --extra upload  # exact versions from uv.lock
+      - run: uv sync --frozen --python ${{ matrix.python }} --extra dev --extra perception --extra upload --extra person  # exact versions from uv.lock
       - run: uv run --frozen --python ${{ matrix.python }} ruff check src tests scripts/soak_store.py
       - run: uv run --frozen --python ${{ matrix.python }} mypy src/scs/contracts.py src/scs/bus.py src/scs/geometry.py src/scs/*/base.py src/scs/site
       - uses: actions/cache@v4  # Open Images face-recall set for the blur gate, fetched by script, not committed
@@ -28,7 +28,11 @@ jobs:
           path: data/face_video
           key: face-video-${{ hashFiles('src/scs/site/blur_video_eval.py') }}
       - run: uv run --frozen --python ${{ matrix.python }} python -m scs.site.blur_video_eval fetch
-      - run: uv run --frozen --python ${{ matrix.python }} python -m scs.site fetch-models  # YuNet weights, sha256 pinned
+      - uses: actions/cache@v4  # the pinned D-FINE-S person model the clip blur needs (41 MB), keyed on its pinned hash
+        with:
+          path: models/dfine-s
+          key: person-model-${{ hashFiles('src/scs/site/blur_people.py') }}
+      - run: uv run --frozen --python ${{ matrix.python }} python -m scs.site fetch-models  # YuNet and D-FINE-S weights, sha256 pinned
       - run: uv run --frozen --python ${{ matrix.python }} pytest -m "not gpu and not data and not slow"
         env: {SCS_REQUIRE_FACE_EVAL: "1"}  # a missing eval set fails the blur gate instead of skipping it
       - uses: actions/cache@v4  # pinned mediamtx + MinIO for the soak, sha256 checked on fetch

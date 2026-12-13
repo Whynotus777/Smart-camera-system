@@ -47,19 +47,24 @@ KEYPOINT_CONF = 0.3  # a nose, eye or ear keypoint below this does not place a h
 MAX_BLANK_FRAC = 0.25  # a clip with more detector failures than this is dropped, not exported
 
 
-def fetch_model(path: Path = MODEL_PATH) -> Path:
-    """Download the pinned YuNet weights (230 KB, not committed) unless already present and intact."""
-    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == MODEL_SHA256:
+def fetch_pinned(path: Path, url: str, sha256: str) -> Path:
+    """Download a pinned model (never committed) unless already present and intact; refuses a wrong hash."""
+    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
         return path
-    with urllib.request.urlopen(MODEL_URL, timeout=60) as r:  # noqa: S310 (pinned https URL)
+    with urllib.request.urlopen(url, timeout=300) as r:  # noqa: S310 (pinned https URL)
         data = r.read()
-    if hashlib.sha256(data).hexdigest() != MODEL_SHA256:
-        raise OSError(f"{MODEL_URL} does not match the pinned sha256")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise OSError(f"{url} does not match the pinned sha256")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
     tmp.write_bytes(data)
     tmp.replace(path)
     return path
+
+
+def fetch_model(path: Path = MODEL_PATH) -> Path:
+    """Download the pinned YuNet weights (230 KB, not committed) unless already present and intact."""
+    return fetch_pinned(path, MODEL_URL, MODEL_SHA256)
 
 
 def is_dark_or_gray(bgr: np.ndarray) -> bool:
@@ -131,8 +136,8 @@ class YuNetFaces:
 
 def head_box(person: Box, keypoints: np.ndarray | None = None) -> Box:
     """The head of a person: around the face keypoints (COCO17 rows of x, y, confidence; 0-4 are nose, eyes,
-    ears) when two or more are confident, else the top of the person box, sized generously (half its width, up
-    to 28% of its height) because a miss leaks a face."""
+    ears) when two or more are confident, else the top of the person box, sized generously (40% of its
+    width, up to 25% of its height) because a miss leaks a face."""
     x, y, w, h = person
     if keypoints is not None:
         pts = keypoints[:5][keypoints[:5, 2] >= KEYPOINT_CONF]
@@ -140,7 +145,7 @@ def head_box(person: Box, keypoints: np.ndarray | None = None) -> Box:
             side = max(np.ptp(pts[:, 0]) * 1.8, np.ptp(pts[:, 1]) * 2.4, 0.12 * w)
             cx, cy = pts[:, 0].mean(), pts[:, 1].mean()
             return int(cx - side / 2), int(cy - side * 0.55), int(side), int(side * 1.2)
-    hw, hh = w // 2, int(min(0.28 * h, 0.75 * w))
+    hw, hh = int(0.4 * w), int(min(0.25 * h, 0.7 * w))
     return x + (w - hw) // 2, y, hw, hh
 
 
@@ -170,10 +175,11 @@ def inside(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
 
 
 def has_face(head: Box, faces: list[Box]) -> bool:
-    """Whether a detected face already sits in this head region (its centre in the head box grown by half)."""
+    """Whether a detected face fills this head region: its centre in the head box grown by half and at least
+    30% of its area, so a sliver found on a half-hidden face does not stand in for the whole head."""
     x, y, w, h = head
     return any(x - w // 2 <= fx + fw / 2 <= x + w + w // 2 and y - h // 2 <= fy + fh / 2 <= y + h + h // 2
-               for fx, fy, fw, fh in faces)
+               and fw * fh >= 0.3 * w * h for fx, fy, fw, fh in faces)
 
 
 class FaceBlurrer:

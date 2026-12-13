@@ -40,3 +40,15 @@ def test_counts_and_prune(tmp_path: Path):
                                {"hour": 7200, "type": "shelf_interaction", "count": 1}]
     assert log.per_camera(3650) == {"cam01": {"shelf_interaction": 2}}
     assert log.prune(3650) == 1 and log.clip_counts() == {}
+
+
+def test_people_rows_are_per_camera_windowed_and_pruned(tmp_path: Path):
+    log = EventLog(tmp_path / "e.sqlite")
+    log.add_people("cam01", 10.0, 640, 360, [(1.0, 2.0, 3.0, 4.0)])
+    log.add_people("cam01", 11.0, 640, 360, [])  # an analysed frame with nobody in it is a row too
+    log.add_people("cam02", 10.0, 640, 360, [(5.0, 6.0, 7.0, 8.0)])
+    assert log.people_between("cam01", 9.0, 10.5) == [(10.0, 640, 360, [[1.0, 2.0, 3.0, 4.0]])]
+    assert len(log.people_between("cam01", 0.0, 99.0)) == 2
+    for i in range(500):
+        log.add_people("cam01", 1e6 + i, 640, 360, [])
+    assert log.people_between("cam01", 0.0, 99.0) == []  # older than PEOPLE_KEEP_S

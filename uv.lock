@@ -2686,6 +2686,10 @@ perception = [
     { name = "av", version = "19.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opencv-python-headless" },
 ]
+person = [
+    { name = "onnxruntime", version = "1.23.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "onnxruntime", version = "1.32.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+]
 torch = [
     { name = "torch" },
     { name = "torchvision" },
@@ -2703,6 +2707,7 @@ requires-dist = [
     { name = "nvidia-ml-py", marker = "extra == 'engine'" },
     { name = "onnx", marker = "extra == 'engine'" },
     { name = "onnxruntime", marker = "extra == 'engine'" },
+    { name = "onnxruntime", marker = "extra == 'person'", specifier = ">=1.18" },
     { name = "opencv-python-headless", marker = "extra == 'dev'", specifier = ">=4.9,<5" },
     { name = "opencv-python-headless", marker = "extra == 'perception'", specifier = ">=4.9,<5" },
     { name = "pydantic", specifier = ">=2.7" },
@@ -2715,7 +2720,7 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'engine'" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
 ]
-provides-extras = ["perception", "dev", "torch", "upload", "engine"]
+provides-extras = ["perception", "dev", "torch", "person", "upload", "engine"]
 
 [[package]]
 name = "setuptools"

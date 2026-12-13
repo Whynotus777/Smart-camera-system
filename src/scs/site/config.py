@@ -83,7 +83,7 @@ class Privacy(_Cfg):
     blur_dark_conf: float = Field(default=0.1, gt=0, lt=1)  # lower floor for dark and grayscale (IR) frames
     # CI recall floors per blur_variants name (all but clean, which is blur_min_recall)
     blur_min_recall_by_variant: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=dict)
-    blur_people: Literal["off", "dfine"] = "off"  # "dfine": also blur heads of people with no face found
+    blur_people: Literal["off", "dfine"] = "dfine"  # "dfine": also blur heads of people with no face found
     blur_people_conf: float = Field(default=0.25, gt=0, lt=1)  # person floor: low on purpose, misses leak
     blur_people_every: int = Field(default=1, ge=1, le=30)  # person detector runs every N frames
     blur_hold_frames: int = Field(default=6, ge=0, le=60)  # frames a box stays blurred after its last hit

@@ -93,6 +93,9 @@ class LiveService:
         for (ref, img), dets in zip(batch, self.detector.detect(list(batch)), strict=True):
             st = self.cams[ref.camera_id]
             tracks = st.tracker.update(dets, img)
+            floor = self.cfg.privacy.blur_people_conf  # clip export blurs heads from these, empty frames too
+            self.log.add_people(ref.camera_id, ref.ts, ref.width, ref.height,
+                                [d.bbox for d in dets if d.score >= floor])
             events += st.dwell.update(ref.ts, tracks)
             st.counts["analysed"] += 1
             st.counts["detections"] += len(dets)

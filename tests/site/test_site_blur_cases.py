@@ -214,11 +214,11 @@ def test_a_failing_person_detector_blanks_the_frame() -> None:
 
 
 def test_head_box_follows_confident_face_keypoints_else_the_person_box() -> None:
-    assert head_box((100, 50, 60, 200)) == (115, 50, 30, 45)
+    assert head_box((100, 50, 60, 200)) == (118, 50, 24, 42)
     kp = np.zeros((17, 3))
     kp[0] = (130, 80, 0.9)  # nose
     kp[1] = (120, 70, 0.9)  # eye
     kp[2] = (140, 70, 0.9)  # other eye
     x, y, w, h = head_box((100, 50, 60, 200), kp)
     assert x < 120 and x + w > 140 and y < 70 < y + h
-    assert head_box((100, 50, 60, 200), kp * [1, 1, 0.1]) == (115, 50, 30, 45)  # unsure keypoints are ignored
+    assert head_box((100, 50, 60, 200), kp * [1, 1, 0.1]) == (118, 50, 24, 42)  # unsure keypoints are ignored

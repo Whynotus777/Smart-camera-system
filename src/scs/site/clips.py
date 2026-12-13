@@ -24,7 +24,7 @@ from scs.app.evidence import atomic_ffmpeg
 from scs.app.source import FFPROBE
 from scs.contracts import Event
 from scs.site.blur import MODEL_PATH, FaceBlurrer, HwVideoError, YuNetFaces, blur_video, video_stream
-from scs.site.blur_people import PersonBoxes
+from scs.site.blur_people import PersonBoxes, StoredPeople
 from scs.site.config import StoreConfig
 from scs.site.eventlog import ClipJob, EventLog
 from scs.site.hwdetect import DetectorSelector
@@ -111,7 +111,7 @@ def read_manifest(paths: Iterable[Path]) -> list[dict]:
 
 
 def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable[[], FaceBlurrer],
-                video: VideoSelector) -> dict:
+                video: VideoSelector, people: list | None = None) -> dict:
     """Cut, blur and return the manifest record of one clip; no unblurred bytes ever sit at its final path.
     A hardware decoder or encoder that fails on the clip costs nothing: it is redone on the CPU path."""
     out = clip_path(cfg.store_dir, e)
@@ -120,13 +120,22 @@ def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable
     try:
         segs = segments_between(cfg.store_dir, job.camera_id, cfg.recording.segment_s, job.t0, job.t1)
         t0, t1 = cut_clip(segs, job.t0, job.t1, cut)
+
+        def blurrer() -> FaceBlurrer:
+            """A fresh blurrer; its person source reads the live path's stored boxes, D-FINE only for gaps."""
+            b = make_blurrer()
+            if people and b.people is not None:
+                num, den = (video_stream(cut).get("avg_frame_rate") or "15/1").split("/")
+                b.people = StoredPeople(people, t0, float(num) / float(den or 1) or 15.0, b.people)
+            return b
+
         if blur:
             path = video.get()
             try:
-                blur_video(cut, out, make_blurrer(), path)
+                blur_video(cut, out, blurrer(), path)
             except HwVideoError as ex:
                 out.unlink(missing_ok=True)
-                blur_video(cut, out, make_blurrer(), CPU)  # a fresh blurrer: its hold state is per clip
+                blur_video(cut, out, blurrer(), CPU)  # a fresh blurrer: its hold state is per clip
                 video.demote(path, str(ex))  # only once the CPU path proved the clip, not the GPU, was fine
             cut.unlink()
         else:
@@ -161,7 +170,8 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
         for job in jobs:
             log.clip_attempt(job.event_id)
             e = log.event(job.event_id)
-            futures[pool.submit(export_clip, cfg, e, job, make, video)] = (job, e)
+            stored = log.people_between(job.camera_id, job.t0 - 1, job.t1 + 1)
+            futures[pool.submit(export_clip, cfg, e, job, make, video, stored)] = (job, e)
         for fut in as_completed(futures):
             job, e = futures[fut]
             try:

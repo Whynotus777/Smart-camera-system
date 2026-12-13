@@ -67,6 +67,8 @@ def test_pickup_candidate_becomes_event_with_clip_job(cfg: StoreConfig, tmp_path
     assert all(n == 1 for n in est.calls)  # one batched call per step (one camera per step here)
     snap = svc.snapshot()
     assert snap["cameras"]["cam01"]["analysed"] == analysed and snap["detector"] == "fake-det"
+    stored = log.people_between("cam01", 0.0, 4.0)  # one row per analysed frame, for the clip blur to reuse
+    assert len(stored) == analysed and stored[0][3] == [list(BOX)]
 
 
 def test_reconnect_flushes_open_reach_and_restarts_tracks(cfg: StoreConfig, tmp_path):

@@ -13,6 +13,16 @@ yunet-face:
   recipe: python -m scs.site fetch-models  # downloads to models/yunet/, verifies the sha256
   notes: Runs on the CPU through cv2.FaceDetectorYN at confidence 0.2; recall in docs/reports/store-zero-face-blur.md.
 
+dfine-s-person:
+  task: store clip face-blur fail-safe (person boxes only; the head of a person with no detected face is pixelated)
+  license: Apache-2.0 (D-FINE code; COCO-only weights, the obj2coco/obj365 variants are not used)
+  use: prod
+  source:
+    url: https://huggingface.co/onnx-community/dfine_s_coco-ONNX/resolve/a3cf03147a9b86c78475139115c8ac142577352d/onnx/model.onnx
+    sha256: cd8a49a945feda6d28c6304ae8ae85c2759ba1d78a5a83a22c5ce8db82ef7238
+  recipe: python -m scs.site fetch-models  # downloads to models/dfine-s/dfine_s_coco.onnx, verifies the sha256
+  notes: CPU through onnxruntime, 640x640 stretch input, outputs logits (class 0 = person) and normalised cxcywh boxes. Clip export refuses to run without it (privacy.blur_people = dfine, the default).
+
 dfine-s:
   task: T03 person detector (production candidate)
   license: Apache-2.0 (code github.com/Peterande/D-FINE, HF transformers; weights model card)

@@ -127,6 +127,6 @@ COPY deploy/store/requirements-jetson.txt deploy/store/requirements-jetson-lean.
 RUN f=requirements-jetson-lean.txt; [ "$WITH_TORCH" = 1 ] && f=requirements-jetson.txt; \
     uv pip install --python /opt/venv --no-cache --no-deps --require-hashes -r "/tmp/$f" \
     && uv pip install --python /opt/venv --no-cache --no-deps -e . && rm -f /tmp/requirements-jetson*.txt \
-    && python -m scs.site fetch-models  # the pinned face-blur detector (checked by sha256)
+    && python -m scs.site fetch-models $([ "$WITH_TORCH" = 1 ] || echo --face-only)  # pinned detectors, sha256 checked
 
 ENTRYPOINT ["python", "-m", "scs.site"]

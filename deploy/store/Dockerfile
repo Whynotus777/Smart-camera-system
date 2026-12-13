@@ -1,7 +1,7 @@
 # One image for every store role (record, live, clips, retention, status), so a store runs exactly the
 # code and TensorRT version its engines were built with; roles differ only by their command.
 ARG BASE=nvcr.io/nvidia/pytorch:25.03-py3
-ARG ENGINE_DEPS="transformers onnx"
+ARG ENGINE_DEPS="transformers onnx onnxruntime"
 FROM ${BASE}
 ARG ENGINE_DEPS
 
@@ -19,7 +19,7 @@ COPY configs ./configs
 # Editable so configs/camera_profiles resolves next to the code; torch and TensorRT come from the base image.
 # transformers + onnx are only for building engines on site (README_STORE_ZERO.md, "Build engines").
 RUN pip install --no-cache-dir -e ".[perception,upload]" $ENGINE_DEPS \
-    && python -m scs.site fetch-models  # the pinned face-blur detector (checked by sha256)
+    && python -m scs.site fetch-models  # the pinned face and person detectors (checked by sha256)
 
 ENV PYTHONUNBUFFERED=1 TZ=UTC NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
 ENTRYPOINT ["python", "-m", "scs.site"]
