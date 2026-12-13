@@ -21,7 +21,7 @@ compose() {  # compose PROJECT ENV_FILE [args...]: one stack per project, each w
   sudo env SCS_BASE="$SCS_BASE" SCS_ENGINE_DEPS="$SCS_ENGINE_DEPS" SCS_ENV_FILE="$env_file" SCS_STORE="$(sed -n "s/^SCS_STORE=//p" "$env_file")" \
     docker compose -p "$project" -f "$REPO/deploy/store/compose.yaml" "$@"
 }
-state() { sudo cat /srv/scs-standby/ci-store/state/standby.json 2>/dev/null || echo '{}'; }
+state() { sudo cat /srv/scs/standby/ci-store/state/standby.json 2>/dev/null || echo '{}'; }
 wait_state() {  # wait_state WANT TIMEOUT_S
   local t0; t0=$(now)
   until [[ $(state | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))') == "$1" ]]; do
@@ -33,7 +33,7 @@ fail() {
   echo "DRILL FAIL: $*"
   compose primary "$W/primary.env" logs --tail 30 || true
   compose standby "$W/standby.env" --profile standby logs --tail 30 || true
-  sudo find /srv/scs-standby /srv/scs -maxdepth 4 | head -40
+  sudo find /srv/scs/standby /srv/scs -maxdepth 4 | head -40
   exit 1
 }
 
@@ -54,7 +54,7 @@ sed "s/^SCS_STORE=.*/SCS_STORE=ci-store-standby/" "$W/bundle/store.env" > "$W/st
 for n in 1 2 3; do compose primary "$W/primary.env" build >/dev/null && break; [[ $n -lt 3 ]] || exit 1; sleep $((5 * 4 ** (n - 1))); done
 
 # primary: its own data root (/srv/scs) and the status port the standby polls
-sudo install -d -m 0750 /srv/scs /srv/scs-standby
+sudo install -d -m 0750 /srv/scs
 sudo cp "$W/bundle/store.yaml" "$REPO/configs/stores/ci-store.yaml"
 compose primary "$W/primary.env" run --rm --no-deps status validate configs/stores/ci-store.yaml
 compose primary "$W/primary.env" up -d record status
@@ -63,7 +63,7 @@ for _ in $(seq 1 90); do [[ $(curl -s -o /dev/null -w '%{http_code}' http://127.
 # standby: same cameras, its own data root, status on 8782 (host networking: one port per stack)
 sudo tee "$REPO/configs/stores/ci-store-standby.yaml" >/dev/null <<YAML
 extends: ci-store.yaml
-data_root: /srv/scs-standby
+data_root: /srv/scs/standby
 dashboard: {host: 127.0.0.1, port: 8782}
 ha: {mode: standby, peer_url: "http://127.0.0.1:8780", poll_s: $POLL_S, down_polls: $DOWN_POLLS, up_polls: $UP_POLLS}
 YAML
@@ -83,10 +83,10 @@ HANDBACK=$(since "$T_BACK")
 sleep 25
 T_END=$(now)
 
-sudo chmod -R a+rX /srv/scs /srv/scs-standby
-GAPS=$(python3 "$REPO/deploy/store/drill_gap.py" $SEGMENT_S "$T_BEGIN" "$T_END" cam01,cam02 /srv/scs/ci-store /srv/scs-standby/ci-store)
+sudo chmod -R a+rX /srv/scs /srv/scs/standby
+GAPS=$(python3 "$REPO/deploy/store/drill_gap.py" $SEGMENT_S "$T_BEGIN" "$T_END" cam01,cam02 /srv/scs/ci-store /srv/scs/standby/ci-store)
 WORST=$(python3 -c "import ast,sys; print(max(ast.literal_eval(sys.argv[1]).values()))" "$GAPS")
-LEDGER=$(sudo cat /srv/scs-standby/ci-store/state/failover.jsonl | python3 -c 'import json,sys; print(" -> ".join(json.loads(l)["event"] for l in sys.stdin))')
+LEDGER=$(sudo cat /srv/scs/standby/ci-store/state/failover.jsonl | python3 -c 'import json,sys; print(" -> ".join(json.loads(l)["event"] for l in sys.stdin))')
 OK=PASS
 awk -v t="$TAKEOVER" -v b="$TAKEOVER_BUDGET" 'BEGIN { exit !(t <= b) }' || OK=FAIL
 awk -v g="$WORST" -v b="$GAP_BUDGET" 'BEGIN { exit !(g <= b) }' || OK=FAIL
