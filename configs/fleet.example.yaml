@@ -4,6 +4,7 @@
 stores:
 - store_id: store-zero
   url: http://store-zero:8780  # Tailscale MagicDNS name of the Store Zero box
+  standby_url: http://store-zero-standby:8780  # its warm spare (deploy/store/restore.sh --standby), if it has one
 down_after_s: 60  # a dead box or camera pages after 60 s plus one poll
 disk_max_pct: 85
 poll_s: 30

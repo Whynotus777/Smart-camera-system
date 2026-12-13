@@ -215,7 +215,12 @@ class StoreConfig(SiteConfig):
 
     @classmethod
     def load(cls, path: str | Path) -> StoreConfig:
-        return cls.model_validate(yaml.safe_load(Path(path).read_text()))
+        """Validate a store YAML; `extends: base.yaml` (beside it) is the base these keys go on top of."""
+        path = Path(path)
+        raw = yaml.safe_load(path.read_text())
+        if base := raw.pop("extends", None):
+            raw = {**yaml.safe_load((path.parent / base).read_text()), **raw}
+        return cls.model_validate(raw)
 
 
 def check(cfg: StoreConfig, profiles_dir: Path = PROFILES_DIR) -> list[str]:

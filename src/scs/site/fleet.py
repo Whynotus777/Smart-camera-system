@@ -29,6 +29,7 @@ class FleetStore(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     store_id: str
     url: str  # status base URL on the VPN, e.g. http://store-zero.tailnet:8780
+    standby_url: str | None = None  # its warm standby box's status URL (standby.py), if it has one
 
 
 class FleetConfig(BaseModel):
@@ -60,13 +61,37 @@ def problems(cfg: FleetConfig, store: FleetStore, fetch: Fetch) -> dict[str, str
         _, health = fetch(store.url + "/healthz")
         _, status = fetch(store.url + "/api/status")
     except (OSError, ValueError) as e:
-        return {"unreachable": f"status endpoint unreachable ({type(e).__name__})"}
-    out = {f"camera:{cam}": f"{cam} down" for cam in health.get("down", [])}
+        return {"unreachable": primary_down(store, fetch, e)}
+    out: dict[str, str] = {}
+    if store.standby_url and standby_state(store, fetch) is None:  # no spare: the next failure loses footage
+        out["standby-unreachable"] = "standby box unreachable (the primary is fine)"
+    out |= {f"camera:{cam}": f"{cam} down" for cam in health.get("down", [])}
     if (used := status.get("disk", {}).get("used_pct", 0)) > cfg.disk_max_pct:
         out["disk"] = f"disk {used}% used (limit {cfg.disk_max_pct:g}%)"
     paged = ("upload", "evicted", "standby")  # alerts that lose no footage but need a person
     out.update({a["key"]: a["text"] for a in status.get("alerts", []) if a["key"] in paged})
     return out
+
+
+def standby_state(store: FleetStore, fetch: Fetch) -> dict | None:
+    """The standby box's `standby` status section ({} if it has none), or None if it does not answer."""
+    try:
+        return fetch((store.standby_url or "") + "/api/status")[1].get("standby") or {}
+    except (OSError, ValueError):
+        return None
+
+
+def primary_down(store: FleetStore, fetch: Fetch, error: Exception) -> str:
+    """The page text for an unreachable primary: what the standby, if the store has one, is doing about it."""
+    what = f"status endpoint unreachable ({type(error).__name__})"
+    if not store.standby_url:
+        return what
+    sb = standby_state(store, fetch)
+    if sb is None:
+        return f"both down: primary and standby unreachable ({type(error).__name__})"
+    if sb.get("state") == "active":
+        return "primary down, standby recording"
+    return f"primary down and the standby is not recording ({sb.get('state', 'no standby role running')})"
 
 
 class Monitor:

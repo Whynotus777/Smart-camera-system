@@ -1,0 +1,8 @@
+# The warm-standby box for Store Zero: the same cameras and settings as store-zero.yaml, run with only the
+# `status` and `standby` roles (docker compose --profile standby; deploy/store/restore.sh --standby).
+# It holds no secrets: the camera URLs come from the same /etc/scs/store.env variables as the primary's.
+extends: store-zero.yaml  # every top-level key below replaces the base file's
+ha:
+  mode: standby
+  peer_url: http://store-zero:8780  # the primary's status endpoint (Tailscale MagicDNS name)
+  poll_s: 5  # takes over after down_polls (3) failed polls, hands back after up_polls (2) healthy ones

@@ -7,7 +7,7 @@ x-role: &role
   network_mode: host
   restart: unless-stopped
   env_file: [/etc/scs/store.env]
-  volumes: ["/srv/scs:/srv/scs"]
+  volumes: ["/srv/scs:/srv/scs", "../../configs:/opt/scs/configs:ro"]  # store configs come from the host, so restore.sh needs no rebuild
   logging: {driver: local, options: {max-size: 20m, max-file: "5"}}
 
 services:

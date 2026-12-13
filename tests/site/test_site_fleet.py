@@ -14,7 +14,7 @@ import pytest
 from test_site_status import fresh_store
 
 from scs.site.config import StoreConfig
-from scs.site.fleet import FleetConfig, FleetStore, Monitor
+from scs.site.fleet import FleetConfig, FleetStore, Monitor, problems
 from scs.site.live import write_json_atomic
 from scs.site.status import serve
 
@@ -127,3 +127,52 @@ def test_production_fleet_pages_a_dead_box_after_a_minute():
     shipped = FleetConfig.load(REPO / "configs" / "fleet.example.yaml")
     default = FleetConfig(stores=shipped.stores)
     assert shipped.down_after_s == default.down_after_s == 60 and shipped.poll_s == default.poll_s == 30
+
+
+def pair(primary: dict | None, standby: dict | None):
+    """A fetch over a primary and a standby store; None means that box does not answer."""
+
+    def fetch(url: str) -> tuple[int, dict]:
+        body = primary if url.startswith("http://primary") else standby
+        if body is None:
+            raise ConnectionRefusedError(url)
+        return 200, body["healthz"] if url.endswith("/healthz") else body["status"]
+
+    return fetch
+
+
+UP = {"healthz": {"healthy": True, "down": []}, "status": {"disk": {"used_pct": 10}}}
+
+
+def standby_box(state: str | None) -> dict:
+    sb = {"state": state} if state else None
+    return {"healthz": UP["healthz"], "status": {"standby": sb, "alerts": []}}
+
+
+def test_pages_say_who_is_recording_when_the_primary_dies(tmp_path: Path):
+    store = FleetStore(store_id="store-test", url="http://primary:8780", standby_url="http://standby:8780")
+    fc = FleetConfig(stores=[store], state_path=tmp_path / "s.json", alert_log=tmp_path / "a.jsonl")
+
+    def text(primary: dict | None, standby: dict | None) -> dict[str, str]:
+        return problems(fc, store, pair(primary, standby))
+
+    assert text(UP, standby_box("watching")) == {}
+    assert text(None, standby_box("active")) == {"unreachable": "primary down, standby recording"}
+    assert text(None, None)["unreachable"].startswith("both down")
+    assert "not recording" in text(None, standby_box("watching"))["unreachable"]
+    assert text(UP, None) == {"standby-unreachable": "standby box unreachable (the primary is fine)"}
+    plain = FleetStore(store_id="store-test", url="http://primary:8780")  # no standby configured: as before
+    (only,) = problems(fc, plain, pair(None, None)).values()
+    assert only == "status endpoint unreachable (ConnectionRefusedError)"
+
+
+def test_the_standby_page_goes_out_once_after_down_after_s(tmp_path: Path):
+    store = FleetStore(store_id="store-test", url="http://primary:8780", standby_url="http://standby:8780")
+    sent: list[dict] = []
+    mon = Monitor(FleetConfig(stores=[store], state_path=tmp_path / "s.json", alert_log=tmp_path / "a.jsonl"),
+                  pair(None, standby_box("active")), sent.append)
+    assert mon.step(1000.0) == [] and mon.step(1059.0) == []
+    (alert,) = mon.step(1060.0)
+    assert alert["text"] == "🔴 store-test: primary down, standby recording (1 min)"
+    assert mon.step(1090.0) == []  # paged once
+

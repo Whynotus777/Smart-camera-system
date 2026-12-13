@@ -71,3 +71,18 @@ def test_check_flags_planogram_ids_missing_from_the_sku_sheet(tmp_path: Path):
     assert any("planogram 'A1-L' has no SKU list" in i for i in check(StoreConfig.model_validate(d)))
     unloaded = StoreConfig.model_validate(store_dict(tmp_path, planograms={}))
     assert not any("SKU list" in i for i in check(unloaded))  # no sheet yet: nothing to cross-check
+
+
+def test_the_standby_config_extends_the_store_config_and_adds_no_secrets():
+    path = STORE_ZERO.with_name("store-zero-standby.yaml")
+    base, standby = StoreConfig.load(STORE_ZERO), StoreConfig.load(path)
+    assert standby.cameras == base.cameras and standby.privacy == base.privacy  # same cameras, same privacy
+    assert base.ha.mode == "primary" and standby.ha.mode == "standby" and standby.ha.peer_url
+    assert "rtsp://" not in path.read_text()
+
+
+def test_extends_puts_the_keys_on_top_of_the_base(tmp_path):
+    (tmp_path / "base.yaml").write_text(STORE_ZERO.read_text())
+    (tmp_path / "top.yaml").write_text("extends: base.yaml\ndashboard: {port: 9001}\n")
+    assert StoreConfig.load(tmp_path / "top.yaml").dashboard.port == 9001
+
