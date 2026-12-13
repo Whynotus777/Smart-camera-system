@@ -39,6 +39,8 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `labeling.py` | Auto-label every clip, route uncertain/safety/audit clips to the review queue, Label Studio round trip |
 | `clips.py` | Keyframe-exact stream-copy clip cuts and the labeling manifest |
 | `blur.py` | Detection-only face pixelation (OpenCV YuNet, low confidence floor); fails closed on detector errors or dropped frames |
+| `blur_track.py` | IoU/constant-velocity face tracker; measured against the plain hold on video and not shipped |
+| `blur_video_eval.py` | Face-blur recall and false blur on AVA ActiveSpeaker clips under IR/low-light/motion; CI gate per variant |
 | `blur_variants.py` | Store-condition degradations (IR, low light, motion, H.264, overhead, 4K) of the face eval photos |
 | `blur_eval.py` | Face-blur recall, false blur and latency on a public labeled set (Open Images), gated in CI by `privacy.blur_min_recall` |
 | `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
@@ -176,7 +178,7 @@ Each ticket is independent, sized for one agent, with the done-check stated.
 5. **Face blur recall.** Done on public photos: YuNet at confidence 0.2 hides **0.975** of faces >= 32 px (Haar was
    0.609); CI gates at `privacy.blur_min_recall` 0.97 and, per store condition (IR, low light, motion, H.264,
    overhead, 4K), at `privacy.blur_min_recall_by_variant` (0.95-0.99); dark and IR frames use a lower detector
-   floor; detector errors or dropped frames fail closed. Table and gaps in `docs/reports/store-zero-face-blur.md`. Still open: label 200 frames exported from the store's own
+   floor; boxes are held for `privacy.blur_hold_frames` frames (video gates `blur_min_video_recall_by_variant`, 0.96-0.98 on AVA clips); detector errors or dropped frames fail closed. Table and gaps in `docs/reports/store-zero-face-blur.md`. Still open: label 200 frames exported from the store's own
    cameras (overhead, 4K, IR night), add them to the eval and gate on that recall, and time `blur_eval score` on
    the store CPU.
 6. **Auto-labeling with human review by exception.** The model labels every clip and confident labels go

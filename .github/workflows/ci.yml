@@ -19,6 +19,11 @@ jobs:
           path: data/face_eval
           key: face-eval-${{ hashFiles('src/scs/site/blur_eval.py') }}
       - run: uv run --frozen python -m scs.site.blur_eval fetch
+      - uses: actions/cache@v4  # AVA ActiveSpeaker clips for the video blur gate, cut by script, not committed
+        with:
+          path: data/face_video
+          key: face-video-${{ hashFiles('src/scs/site/blur_video_eval.py') }}
+      - run: uv run --frozen python -m scs.site.blur_video_eval fetch
       - run: uv run --frozen python -m scs.site fetch-models  # YuNet weights, sha256 pinned
       - run: uv run --frozen pytest -m "not gpu and not data and not slow"
         env: {SCS_REQUIRE_FACE_EVAL: "1"}  # a missing eval set fails the blur gate instead of skipping it

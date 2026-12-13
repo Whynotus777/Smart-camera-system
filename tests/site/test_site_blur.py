@@ -26,7 +26,7 @@ def test_pixelate_only_touches_the_padded_box():
 
 def test_boxes_are_held_through_missed_detections():
     hits = iter([[(40, 40, 40, 40)], [], [], []])
-    b = FaceBlurrer(lambda _: next(hits), hold_frames=3, pad=0.0)
+    b = FaceBlurrer(lambda _: next(hits), hold_frames=2, pad=0.0)
     blurred = [not np.array_equal(b(noise()), noise()) for _ in range(4)]
     assert blurred == [True, True, True, False] and b.faces_seen == 1
 

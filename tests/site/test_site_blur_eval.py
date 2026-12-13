@@ -64,7 +64,8 @@ def test_threshold_is_validated_config(tmp_path: Path):
 def test_every_variant_has_a_gate_and_unknown_or_missing_ones_are_refused():
     p = StoreConfig.load(STORE_ZERO).privacy
     assert blur_eval.gates(p).keys() == blur_variants.VARIANTS.keys()
-    assert all(v >= 0.95 for v in blur_eval.gates(p).values())
+    floors = blur_eval.gates(p)
+    assert floors["clean"] >= 0.95 and min(floors.values()) >= 0.9  # one frame alone; the video gates are higher
     with pytest.raises(ValueError, match="cover exactly"):
         blur_eval.gates(p.model_copy(update={"blur_min_recall_by_variant": {"ir": 0.9}}))
     with pytest.raises(ValidationError):

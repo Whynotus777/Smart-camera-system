@@ -25,6 +25,7 @@ import numpy as np
 from scs.app.source import FFMPEG, FFPROBE, die_with_parent
 
 Box = tuple[int, int, int, int]  # x, y, w, h in frame pixels
+Scored = tuple[Box, float]  # a detection and its confidence
 Detector = Callable[[np.ndarray], list[Box]]
 MODEL_URL = ("https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/"
              "face_detection_yunet/face_detection_yunet_2023mar.onnx")
@@ -69,7 +70,7 @@ class YuNetFaces:
     Dark or grayscale frames (night, IR) score every face lower, so they use the lower `dark_conf` floor.
     Frames larger than `work_side` are downscaled for detection and the boxes scaled back."""
 
-    def __init__(self, min_conf: float = 0.2, work_side: int = 1280, dark_conf: float = 0.06,
+    def __init__(self, min_conf: float = 0.2, work_side: int = 1280, dark_conf: float = 0.1,
                  model: Path = MODEL_PATH) -> None:
         import cv2
 
@@ -78,18 +79,25 @@ class YuNetFaces:
         self.net = cv2.FaceDetectorYN.create(str(model), "", (320, 320), min(min_conf, dark_conf), 0.3, 5000)
         self.min_conf, self.dark_conf, self.work_side = min_conf, dark_conf, work_side
 
-    def __call__(self, bgr: np.ndarray) -> list[Box]:
+    def detect(self, bgr: np.ndarray) -> tuple[list[Scored], bool]:
+        """Every detection above the lower floor with its confidence, and whether the frame is dark/gray."""
         import cv2
 
         s = min(1.0, self.work_side / max(bgr.shape[:2]))
         small = cv2.resize(bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bgr
         self.net.setInputSize((small.shape[1], small.shape[0]))
         faces = self.net.detect(small)[1]
+        dark = is_dark_or_gray(small)
         if faces is None:
-            return []
-        floor = self.dark_conf if is_dark_or_gray(small) else self.min_conf
-        return [(int(x / s), int(y / s), int(w / s), int(h / s))
-                for x, y, w, h, c in faces[:, [0, 1, 2, 3, 14]] if c >= floor]
+            return [], dark
+        return [((int(x / s), int(y / s), int(w / s), int(h / s)), float(c))
+                for x, y, w, h, c in faces[:, [0, 1, 2, 3, 14]]], dark
+
+    def __call__(self, bgr: np.ndarray) -> list[Box]:
+        """Boxes for one frame: every detection above this frame's floor."""
+        dets, dark = self.detect(bgr)
+        floor = self.dark_conf if dark else self.min_conf
+        return [b for b, c in dets if c >= floor]
 
 
 def padded(box: Box, pad: float, shape: tuple[int, ...]) -> tuple[int, int, int, int]:
@@ -113,10 +121,11 @@ def pixelate(img: np.ndarray, box: Box, pad: float, cells: int = 8) -> None:
 
 
 class FaceBlurrer:
-    """Stateful per clip: blurs this frame's detections plus any seen in the last `hold_frames` frames.
-    A detector error pixelates the whole frame and counts in `blanked` (fail closed)."""
+    """Stateful per clip: pixelates this frame's detections and keeps each box blurred for `hold_frames`
+    frames after its last detection, so a missed frame doesn't flash an unblurred face. A detector error
+    pixelates the whole frame and counts in `blanked` (fail closed)."""
 
-    def __init__(self, detect: Detector | None = None, hold_frames: int = 8, pad: float = PAD) -> None:
+    def __init__(self, detect: Detector | None = None, hold_frames: int = 6, pad: float = PAD) -> None:
         self.detect = detect or YuNetFaces()
         self.hold_frames, self.pad = hold_frames, pad
         self.active: list[tuple[Box, int]] = []
@@ -130,8 +139,8 @@ class FaceBlurrer:
             pixelate(bgr, (0, 0, bgr.shape[1], bgr.shape[0]), 0.0)
             return bgr
         self.faces_seen += len(found)
-        held = [(b, ttl - 1) for b, ttl in self.active if ttl > 1]
-        self.active = held + [(b, self.hold_frames) for b in found]
+        kept = [(b, ttl - 1) for b, ttl in self.active if ttl > 1]
+        self.active = kept + [(b, self.hold_frames + 1) for b in found]
         for b, _ in self.active:
             pixelate(bgr, b, self.pad)
         return bgr

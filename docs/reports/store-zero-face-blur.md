@@ -27,7 +27,7 @@ of the frame pixelated unnecessarily, mostly padding and unlabeled faces. `priva
 need ONNX Runtime) and a person-box head-region fallback (not needed to clear 0.95; the clip stage has no person
 boxes anyway, only the live role does).
 
-## Store-condition variants (second pass)
+## Store-condition variants (second pass; dark floor since lowered to 0.1, gates in the third pass below)
 
 `blur_variants.py` degrades the same 200 photos as the store's cameras will: IR (grayscale, noise), low light
 (gamma 2.5, 60 % exposure, noise), 15 px motion blur, H.264 at the 4K camera's bits per pixel (6144 kbps / 8.3 Mpx),
@@ -62,6 +62,50 @@ frame; it needs real night clips. Latency (CPU time, 1 thread, real 4K frames, b
 Per-variant gates are rounded-down measurements in `privacy.blur_min_recall_by_variant` and fail CI if any
 variant slips. The variants are synthetic, not real footage, so the gates must be re-measured on the store's own
 frames.
+
+## Temporal blur on real video (third pass)
+
+Question: if a face missed on one frame stays blurred from its neighbours, can the dark/IR floor go up and cut
+false blur without losing recall? Set: AVA ActiveSpeaker val (Google/CVDF mirror; labels CC BY 4.0, YouTube
+movie clips), 12 clips x 6 s at 15 fps (1,080 frames, 1,456 labeled faces >= 32 px, 360p-480p), cut by
+`python -m scs.site.blur_video_eval fetch` into git-ignored data/face_video; the IR, low-light and motion variants
+degrade each frame independently. Recall = share of labeled faces with >= 50 % of their box blurred on that
+frame; false blur as before. Whole-box coverage is in the CLI output but is not a usable gate: AVA boxes include
+hair and ears, so even a perfect face detector covers 100 % of the box on well under half the frames.
+
+Three ways to turn detections into blur: *frame* (each frame alone), *hold* (every box stays blurred for
+`blur_hold_frames` frames after its last detection; what the blurrer ships) and *track* (`blur_track.py`: IoU
+match, constant-velocity coast, weak detections only extend a track; measured, not shipped).
+
+| Variant | Before: hold 8, dark 0.06 | Shipped: hold 6, dark 0.1 | Frame alone, dark 0.1 | Tracker, K 6 | Gate |
+|---|---|---|---|---|---|
+| clean | 0.981 / 21.3 % | 0.978 / 16.7 % | 0.953 / 10.8 % | 0.962 / 18.1 % | 0.97 |
+| IR | 0.989 / 30.9 % | 0.984 / 20.1 % | 0.957 / 11.1 % | 0.958 / 15.6 % | 0.98 |
+| low light | 0.993 / 38.1 % | 0.967 / 21.9 % | 0.883 / 11.4 % | 0.919 / 15.5 % | 0.96 |
+| motion | 0.988 / 42.2 % | 0.986 / 34.9 % | 0.947 / 17.0 % | 0.977 / 36.5 % | 0.98 |
+
+(recall / false blur; false blur counts every pixel blurred outside a labeled face's 35 % neighbourhood, and AVA
+labels at most three faces per clip, so the absolute values are inflated equally in every column.)
+
+Result, stated plainly: **the tracker does not earn its place.** Over a 112-configuration sweep (hold 2-8 frames
+x dark floor 0.06-0.2; tracker hold 4-12 x spawn 0.06-0.2 x follow 0.06-0.1 x candidate confirmation 2/3/never; a
+hold that lets weak boxes only extend recent ones) nothing beat the plain hold on recall per unit of false blur:
+the best tracker at >= 0.95 recall on every variant averaged 22.0 % false blur at recall 0.951-0.977, the plain hold
+23.4 % at 0.967-0.986. The tracker also costs about 2.8 ms of CPU per frame in Python against 0.03 ms for the hold
+(the detector is 60 ms per 4K frame). What does cut false blur is the knob the tracker was meant to unlock: with a
+hold in place the dark/IR floor can rise from 0.06 to 0.1, and a 6-frame hold is as good as 8. Together that is
+about 30 % less false blur on average (33.1 % -> 23.4 % over the four variants) for -0.3, -0.5, -2.6 and -0.2
+points of recall. Not lost for free: low light is the one that pays (0.993 -> 0.967).
+
+What this changes in the gates: the single-frame photo gates were measured at dark floor 0.06 and are re-measured at
+0.1, so `low_light` falls from 0.95 to **0.92**, `ir` from 0.99 to 0.98 and `wide_4k` from 0.96 to 0.95; the
+real-video gates (`blur_min_video_recall_by_variant`, hold only) are 0.97 / 0.98 / 0.96 / 0.98 and are what the
+exported clips actually get. A frame alone at the lower floor still scores 0.883 on dark video: the hold is
+load-bearing, which is why `hold_frames` is validated config and tested.
+
+Honest limits: 12 clips from movies (mostly close, well-lit faces at 360p), not a ceiling camera; the variants
+are synthetic and independent per frame (real sensor noise is correlated); the set has one labeler's idea of a
+face box. Re-measure on the store's own night clips before trusting 0.96 on low light.
 
 Cost: a pickup clip is about 8 s at 15 fps = 120 frames, so about 7 s of one core per clip (2.4 s on 8 threads).
 Clips wait for the segment to close anyway, so this is background work.

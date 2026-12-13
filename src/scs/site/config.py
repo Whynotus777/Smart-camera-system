@@ -78,9 +78,13 @@ class Privacy(_Cfg):
     blur_faces_on_export: bool = True  # pixelate faces in exported training clips
     blur_min_recall: float = Field(default=0.0, ge=0, le=1)  # CI gate: blur-stage face recall (blur_eval.py)
     blur_min_conf: float = Field(default=0.2, gt=0, lt=1)  # face detector floor: low on purpose, misses leak
-    blur_dark_conf: float = Field(default=0.06, gt=0, lt=1)  # lower floor for dark and grayscale (IR) frames
+    blur_dark_conf: float = Field(default=0.1, gt=0, lt=1)  # lower floor for dark and grayscale (IR) frames
     # CI recall floors per blur_variants name (all but clean, which is blur_min_recall)
     blur_min_recall_by_variant: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=dict)
+    blur_hold_frames: int = Field(default=6, ge=0, le=60)  # frames a box stays blurred after its last hit
+    # video recall floors (blur_video_eval.py) per variant: clean, ir, low_light, motion
+    blur_min_video_recall_by_variant: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(
+        default_factory=dict)
     blur_work_side: int = Field(default=1280, ge=320)  # longest frame side the detector sees (px)
 
 
