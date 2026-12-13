@@ -46,7 +46,7 @@ def test_an_encoder_without_hardware_decode_is_used_too():
 
 def test_jetson_is_decode_only_and_encodes_on_the_cpu():
     path, report = choose("auto", prober(jetson={"decode": None, "encode": "no hardware encoder"}))
-    assert path.name == "jetson" and path.decode == ("-c:v", "hevc_nvv4l2dec")
+    assert path.name == "jetson" and path.decode == ("-c:v", "hevc_nvmpi")
     assert not path.hw_encode and path.encode == CPU_ENCODE and path.hardware and "jetson" in report
 
 
@@ -59,7 +59,7 @@ def test_jetson_probe_opens_the_decoder_and_never_tries_an_encoder(monkeypatch: 
     monkeypatch.setattr(hwvideo, "_ffmpeg", fake)
     res = hwvideo.probe("jetson")
     assert res["encode"] == "no hardware encoder on this vendor"
-    assert any("hevc_nvv4l2dec" in a for a in ran)
+    assert any("hevc_nvmpi" in a for a in ran)
     assert not any("testsrc2=s=3840x2160" in " ".join(a) for a in ran)
 
 

@@ -52,9 +52,10 @@ VENDORS = {  # name -> (decode options, encoder global options, encoder options)
               ("-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "23")),
     "qsv": (("-hwaccel", "qsv"), (),
             ("-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23", "-pix_fmt", "nv12")),
-    # Jetson (jetson-ffmpeg): NVDEC through V4L2 for the cameras' H.265 only; the Orin Nano has no encoder
-    # block, so the encoder options are empty and the clip is encoded on the CPU like any decode-only path.
-    "jetson": (("-c:v", "hevc_nvv4l2dec"), (), ()),
+    # Jetson (jetson-ffmpeg, built in deploy/store/Dockerfile.jetson): NVDEC as hevc_nvmpi (that build has no
+    # hevc_nvv4l2dec) for the cameras' H.265 only. The Orin Nano has no encoder block, so the encoder options
+    # are empty and the clip is encoded on the CPU like any decode-only path.
+    "jetson": (("-c:v", "hevc_nvmpi"), (), ()),
 }
 
 
