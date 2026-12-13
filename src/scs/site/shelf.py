@@ -25,6 +25,8 @@ MOTION_SOURCE = "scs.site.shelf.motion@1"
 Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
 RESCAN = 10  # frames after which a still person box is scanned for hands anyway
+NEAR = 32  # px around a track's last hand that is searched instead of its whole box
+FULL_EVERY = 3  # every this many hand scans searches the whole person box
 DIFF_LEVEL = 30  # grey levels a pixel must change by to count as changed (after a 5 px blur)
 TOUCH_MAX = 0.010  # changed share of the zone below which nothing was moved
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
@@ -342,6 +344,7 @@ class MotionInteractionDetector:
         self.prev_frame: np.ndarray | None = None
         self.hand: dict[int | None, tuple[float, float]] = {}  # last hand proxy per anonymous track
         self.scanned: dict[int | None, int] = {}  # frame index of each track's last hand scan
+        self.scans = -1  # hand scans so far; the first is a full-box scan
         self.boxes: dict[int | None, deque[tuple[float, float, float, float]]] = {}
         self.owner: dict[int | None, str] = {}  # the zone each track is reaching into
         self.covered: set[str] = set()
@@ -412,9 +415,20 @@ class MotionInteractionDetector:
                 self.scanned[t.track_id] = frame.frame_idx
         if not due:
             return
-        found = self.hands.detect([(frame, img)], [[t.bbox for t in due]])[0]
-        for t in due:
+        self.scans += 1
+        regions = []
+        for t in due:  # a known hand is searched for near its last place; else the whole person box
+            last = self.hand.get(t.track_id)
             x0, y0, x1, y1 = t.bbox
+            if last is None or self.scans % FULL_EVERY == 0:
+                regions.append(t.bbox)
+            else:
+                cx, cy = last[0] * frame.width, last[1] * frame.height
+                regions.append(
+                    (max(x0, cx - NEAR), max(y0, cy - NEAR), min(x1, cx + NEAR), min(y1, cy + NEAR))
+                )
+        found = self.hands.detect([(frame, img)], [regions])[0]
+        for t, (x0, y0, x1, y1) in zip(due, regions, strict=True):
             mine = [
                 d
                 for d in found
@@ -424,6 +438,8 @@ class MotionInteractionDetector:
             ]
             if not mine:
                 self.hand.pop(t.track_id, None)
+                if (x0, y0, x1, y1) != t.bbox:  # lost near the last place: look over the whole box next frame
+                    self.scanned[t.track_id] = -RESCAN
                 continue
             b = max(mine, key=lambda d: d.score).bbox
             self.hand[t.track_id] = ((b[0] + b[2]) / 2 / frame.width, (b[1] + b[3]) / 2 / frame.height)

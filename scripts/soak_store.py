@@ -453,6 +453,7 @@ def soak(
     segment_s: int,
     every_s: float,
     faults: Callable[[Rig, Run, float], None] | None = None,
+    wait_s: float = 0.0,
 ) -> dict:
     """Run the store roles for `seconds` against n cameras; returns the measurements."""
     disk_high = round(disk_pct(rig.out) + 3, 1)
@@ -485,6 +486,14 @@ def soak(
         faults(rig, run, seconds)
     else:
         time.sleep(seconds)
+        if wait_s:  # a slow runner may still be exporting the first clip: wait for it, up to wait_s more
+            end = time.time() + wait_s
+            while time.time() < end and not any(
+                o["Key"].endswith(".mp4")
+                for page in rig.s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=f"{name}/")
+                for o in page.get("Contents", [])
+            ):
+                time.sleep(2)
     cpu1, rec1, wall = (
         {r: cpu_s(p) for r, p in roles.items()},
         recorder_cpu(roles["record"]),
@@ -836,7 +845,17 @@ def main(argv: list[str] | None = None) -> int:
         results = []
         for spec in filter(None, phases.split(",")):
             n, secs = (int(v) for v in spec.split(":"))
-            results.append(soak(rig, f"c{n}-{int(time.time())}", n, secs, segment_s, a.every))
+            results.append(
+                soak(
+                    rig,
+                    f"c{n}-{int(time.time())}",
+                    n,
+                    secs,
+                    segment_s,
+                    a.every,
+                    wait_s=90.0 if a.smoke else 0.0,
+                )
+            )
             print(json.dumps(results[-1]), flush=True)
         if a.evict:
             results.append(

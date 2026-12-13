@@ -142,7 +142,7 @@ def test_synthetic_eval_meets_its_precision_and_recall_gates(report: dict, path:
             f"({got['n_pred']} predicted, {got['n_truth']} true) {report[path]['ms_per_frame']} ms/frame"
         )
         assert got["precision"] >= p_min and got["recall"] >= r_min, (view, path, action, got)
-    assert report[path]["ms_per_frame"] < (40 if path == "motion_hand" else 20)
+    assert report[path]["ms_per_frame"] < (30 if path == "motion_hand" else 20)
 
 
 def test_alignment_finds_a_large_nudge_coarse_to_fine() -> None:
