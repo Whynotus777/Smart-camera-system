@@ -58,7 +58,7 @@ FROM ${BUILD_BASE} AS cudalibs
 ARG WITH_TORCH=1
 RUN mkdir -p /out && if [ "$WITH_TORCH" = 1 ]; then \
         cd /usr/local/cuda/lib64 && cp -a libcudart.so* libcublas.so* libcublasLt.so* libnvrtc.so* libnvrtc-builtins.so* \
-            libcufft.so* libcurand.so* libcusparse.so* libcusolver.so* libcupti.so* /out/ \
+            libcufft.so* libcurand.so* libcusparse.so* libcusolver.so* libcupti.so* libcufile.so* /out/ \
         && cp -a /usr/lib/aarch64-linux-gnu/libcudnn*.so* /usr/lib/aarch64-linux-gnu/libnvrtc* /out/ 2>/dev/null; \
         ls -la /out; \
     fi; true
