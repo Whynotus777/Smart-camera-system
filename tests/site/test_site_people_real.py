@@ -130,3 +130,29 @@ def test_stored_boxes_replace_the_second_detection_and_gaps_fall_back(people: Pe
 def test_a_store_without_the_person_model_refuses_to_export(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="fetch-models"):
         PersonBoxes(0.25, tmp_path / "missing.onnx")
+
+
+def flat(img: np.ndarray, box: Box) -> float:
+    """Share of pixels in the box equal to their right neighbour: ~0 in a photo, ~1 in a mosaic."""
+    x, y, w, h = box
+    r = img[y : y + h, x : x + w]
+    return float((r[:, 1:] == r[:, :-1]).all(axis=2).mean())
+
+
+def test_a_head_hidden_behind_another_person_gets_the_whole_person_blurred(
+    faces: YuNetFaces, people: PersonBoxes
+) -> None:
+    """Person B stands behind person A so that B's head is under A's; the live tracker still counts B."""
+    back, front = cv2.imread(str(FIGURES[1])), cv2.imread(str(FIGURES[0]))
+    (b_box, _), (ax, ay, aw, ah) = people(back)[0], people(front)[0][0]
+    bust = front[ay : ay + int(ah * 0.62), ax : ax + aw]  # the front person from the waist up
+    scene = back.copy()
+    hx, hy, hw, _ = head_of(back, faces)
+    x0, y0 = hx + hw // 2 - bust.shape[1] // 2 + 8, max(0, hy - 8)
+    scene[y0 : y0 + bust.shape[0], x0 : x0 + bust.shape[1]] = bust
+    a_box = (x0, y0, bust.shape[1], bust.shape[0])
+    visible = (b_box[0], y0 + bust.shape[0], b_box[2], b_box[1] + b_box[3] - y0 - bust.shape[0])  # B below A
+    both = FaceBlurrer(faces, people=lambda _: [(a_box, None), (b_box, None)])
+    out = both(scene.copy())
+    assert both.whole_person_blurs == 1, "the hidden person was not pixelated whole"
+    assert flat(out, visible) > 0.8 > 2 * flat(scene, visible)  # pixelated into blocks, not a photo any more

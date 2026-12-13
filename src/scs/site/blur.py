@@ -187,13 +187,49 @@ def has_face(head: Box, faces: list[Box]) -> bool:
                and fw * fh >= 0.4 * w * h for fx, fy, fw, fh in faces)
 
 
+def overlap(a: Box, b: Box) -> float:
+    """Share of box a that box b covers."""
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    return max(0, w) * max(0, h) / max(1, a[2] * a[3])
+
+
+def plan_heads(people: list[tuple[Box, np.ndarray | None]], faces: list[Box]) -> tuple[list[Box], list[Box]]:
+    """What to pixelate besides the detected faces: each face accounts for one person (the nearest whose head
+    it fills); a person left without a face gets an estimated head, unless that head mostly lies on another
+    head already accounted for and no spare face sits in the person's top (one hidden behind someone), when
+    the person's whole box is pixelated."""
+    heads = [head_box(b, kp) for b, kp in people]
+    free, claimed, owns = list(faces), [], [False] * len(people)
+    for i, head in enumerate(heads):
+        if fits := [f for f in free if has_face(head, [f])]:
+            face = min(fits, key=lambda f: abs(f[0] + f[2] / 2 - head[0] - head[2] / 2))
+            free.remove(face)
+            claimed.append(face)
+            owns[i] = True
+    extra, whole = [], []
+    for i, head in enumerate(heads):
+        if owns[i]:
+            continue
+        px, py, pw, ph = people[i][0]
+        has_own = any(px <= f[0] + f[2] / 2 <= px + pw and py <= f[1] + f[3] / 2 <= py + ph * 0.35
+                      for f in free)
+        if not has_own and any(max(overlap(head, c), overlap(c, head)) > 0.5 for c in claimed):
+            whole.append(people[i][0])
+        else:
+            extra.append(head)
+            claimed.append(head)
+    return extra, whole
+
+
 class FaceBlurrer:
     """Stateful per clip: pixelates this frame's detections and keeps each box blurred for hold_frames
     frames after its last detection, so a missed frame doesn't flash an unblurred face. With a people
     detector, every person whose head has no detected face gets its estimated head pixelated instead (a mask,
     a hand, motion blur or a tiny face defeat the face detector, not the person detector); that runs every
-    people_every frames and is held like a face. A detector error pixelates the whole frame and counts in
-    blanked (fail closed)."""
+    people_every frames and is held like a face; a person whose head cannot be placed (it lies on another
+    person's) is pixelated whole. A detector error pixelates the whole frame and counts in blanked (fail
+    closed)."""
 
     def __init__(self, detect: Detector | None = None, hold_frames: int = 6, pad: float = PAD,
                  people: People | None = None, people_every: int = 1) -> None:
@@ -201,15 +237,16 @@ class FaceBlurrer:
         self.hold_frames, self.pad = hold_frames, pad
         self.people, self.people_every = people, max(1, people_every)
         self.active: list[tuple[Box, int]] = []
-        self.faces_seen = self.blanked = self.frames = self.head_fallbacks = 0
+        self.faces_seen = self.blanked = self.frames = self.head_fallbacks = self.whole_person_blurs = 0
 
     def __call__(self, bgr: np.ndarray) -> np.ndarray:
         try:
             found = self.detect(bgr)
             if self.people and self.frames % self.people_every == 0:
-                extra = [h for h in (head_box(b, kp) for b, kp in self.people(bgr)) if not has_face(h, found)]
+                extra, whole = plan_heads(self.people(bgr), found)
                 self.head_fallbacks += len(extra)
-                found = found + extra
+                self.whole_person_blurs += len(whole)
+                found = found + extra + whole
             self.frames += 1
         except Exception:  # noqa: BLE001 (whatever broke, no unblurred frame may leave)
             self.blanked += 1
