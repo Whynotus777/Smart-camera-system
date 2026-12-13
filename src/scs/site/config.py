@@ -64,6 +64,7 @@ class Retention(_Cfg):
     events_days: float = Field(default=90, gt=0)  # event rows (no pixels)
     disk_high_pct: float = Field(default=85, gt=0, lt=100)  # start evicting oldest footage
     disk_low_pct: float = Field(default=75, gt=0, lt=100)  # stop evicting
+    sweep_s: float = Field(default=300, gt=0)  # how often the retention role runs a pass
 
     @model_validator(mode="after")
     def _watermarks(self) -> Retention:

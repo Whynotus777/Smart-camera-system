@@ -25,3 +25,7 @@ outputs/
 !tests/fixtures/video/demo2.mp4
 configs/sites/
 task_log.jsonl
+
+# mediamtx writes its TLS pair into its cwd
+auto.crt
+auto.key

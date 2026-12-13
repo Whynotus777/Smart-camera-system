@@ -147,6 +147,22 @@ def test_pass_uploads_clips_and_manifests_never_segments(tmp_path: Path):
                                            cfg.store_dir / "manifests/2026-12-13.jsonl")
 
 
+def test_only_clips_a_manifest_vouches_for_as_blurred_leave_the_box(tmp_path: Path):
+    up = {"backend": "local", "target": str(tmp_path / "b")}
+    cfg = StoreConfig.model_validate(store_dict(tmp_path, upload=up, privacy={"blur_faces_on_export": True}))
+    day = cfg.store_dir / "clips/20261213"
+    day.mkdir(parents=True)
+    for name in ("cam01_a.mp4", "cam01_b.mp4", "cam01_c.mp4", ".cam01_d.123.blur.mp4", ".cam01_e.cut"):
+        (day / name).write_bytes(b"x")
+    (cfg.store_dir / "manifests").mkdir()
+    lines = [{"clip_id": c, "clip": f"clips/20261213/cam01_{c}.mp4", "face_blurred": c == "a"} for c in "ab"]
+    (cfg.store_dir / "manifests/2026-12-13.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
+    r = upload_pending(cfg, LocalDirStorage(cfg.upload.target), say=lambda _: None)
+    assert (r.uploaded, r.held, r.failed) == (2, 2, 0)  # a + manifest; b unblurred, c unvouched; d mid-cut
+    sent = sorted(p.name for p in (tmp_path / "b").rglob("*") if p.is_file())
+    assert sent == ["2026-12-13.jsonl", "cam01_a.mp4"]
+
+
 def test_upload_config_needs_a_target(tmp_path: Path):
     with pytest.raises(ValidationError, match="upload.target"):
         StoreConfig.model_validate(store_dict(tmp_path, upload={"backend": "s3"}))

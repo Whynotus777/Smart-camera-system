@@ -158,6 +158,10 @@ detector/pose through the real tracker and gate, the event log, real ffmpeg reco
 segments), keyframe-exact clip cuts and manifest, blur, retention and eviction, discovery parsing and stream
 health on a real stream, the status endpoints, the budget, the CLI, and deploy file consistency.
 `tests/site/test_site_gpu.py` runs the store's detector engine on the box and skips cleanly elsewhere.
+`scripts/soak_store.py` soaks the real roles on real protocols: mediamtx RTSP cameras, a MinIO bucket behind a
+throttled uplink, the fleet monitor, and faults (uplink black-holed mid-upload, RTSP restart, disk past the
+eviction line). Every uploaded clip is pulled back and every labeled face re-scored. `--smoke` (720p, ~3 min)
+runs in CI. Results are in `docs/reports/store-zero-soak.md`.
 
 ## 6. Agent handoff: tickets
 

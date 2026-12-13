@@ -94,11 +94,10 @@ def sweep(cfg: StoreConfig, now: float, used_pct: Callable[[Path], float] = disk
     return res
 
 
-def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = print,
-        every_s: float = 300.0) -> None:
-    """The `retention` role: sweep every `every_s` seconds until `stop`."""
+def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = print) -> None:
+    """The `retention` role: sweep every `retention.sweep_s` seconds until `stop`."""
     log = EventLog(cfg.store_dir / "db" / "events.sqlite")
     while not stop.is_set():
         if any(astuple(res := sweep(cfg, time.time(), log=log))):
             say(f"[retention] deleted {res}")
-        stop.wait(every_s)
+        stop.wait(cfg.retention.sweep_s)

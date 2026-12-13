@@ -8,6 +8,10 @@ bytes the backend already holds, found from the backend itself, so no local stat
 clip is deleted only after the stored object verifies, and not while it still waits for human review
 (Label Studio serves it from disk). Manifests are re-uploaded whenever they change and stay local until
 retention, because labeling appends to them.
+
+Only clips a manifest line vouches for leave the box: the clips role writes that line after the blur, so a
+cut still being blurred, a temp file, or a clip recorded as unblurred while the store requires blur is never
+sent (fail closed). Each pass leaves a snapshot in state/upload.json for the status page.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ import base64
 import hashlib
 import os
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +28,7 @@ from typing import Any, Protocol
 
 from scs.site.clips import read_manifest
 from scs.site.config import StoreConfig
+from scs.site.live import write_json_atomic
 
 
 class Storage(Protocol):
@@ -151,20 +157,34 @@ class UploadResult:
     uploaded: int = 0
     deleted: int = 0
     failed: int = 0
+    held: int = 0  # clips on disk no manifest line vouches for as exportable (in progress, or unblurred)
+    error: str = ""  # the last failure of the pass
+
+
+def exportable(cfg: StoreConfig, records: list[dict]) -> set[str]:
+    """Clip paths (store-relative) a manifest line marks finished, and blurred when the store requires it."""
+    need_blur = cfg.privacy.blur_faces_on_export
+    return {r["clip"] for r in records if r.get("face_blurred") or not need_blur}
 
 
 def upload_pending(cfg: StoreConfig, store: Storage, say: Callable[[str], None] = print) -> UploadResult:
-    """One pass: every local clip and manifest file to the backend; verified clips are then deleted here."""
+    """One pass: every vouched-for clip and every manifest file to the backend; verified clips are then
+    deleted here."""
     root, res = cfg.store_dir, UploadResult()
-    pending_review = {r["clip"] for r in read_manifest(root.glob("manifests/*.jsonl"))
-                      if r.get("label", {}).get("status") == "pending_review"}
-    for path in sorted([*root.glob("clips/*/*.mp4"), *root.glob("manifests/*.jsonl")]):
+    records = read_manifest(root.glob("manifests/*.jsonl"))
+    pending_review = {r["clip"] for r in records if r.get("label", {}).get("status") == "pending_review"}
+    ok = exportable(cfg, records)
+    done = [p for p in root.glob("clips/*/*.mp4") if not p.name.startswith(".")]  # dotfiles are mid-cut
+    clips = [p for p in done if p.relative_to(root).as_posix() in ok]
+    res.held = len(done) - len(clips)
+    for path in sorted([*clips, *root.glob("manifests/*.jsonl")]):
         rel = path.relative_to(root).as_posix()
         key = "/".join(p for p in (cfg.upload.prefix, cfg.site_id, rel) if p)
         try:
             upload_file(store, key, path)
         except Exception as ex:  # noqa: BLE001 (a cut network fails this pass; the next one resumes)
             res.failed += 1
+            res.error = f"{rel}: {type(ex).__name__}: {ex}"
             say(f"[upload] {rel} will resume: {type(ex).__name__}: {ex}")
             continue
         res.uploaded += 1
@@ -189,8 +209,14 @@ def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = pr
         stop.wait()
         return
     store = make_storage(cfg)
+    last_ok = None
     while not stop.is_set():
         r = upload_pending(cfg, store, say)
+        now = time.time()
+        last_ok = now if not r.failed else last_ok
+        write_json_atomic(cfg.store_dir / "state" / "upload.json",
+                          {"ts": now, "uploaded": r.uploaded, "failed": r.failed, "held": r.held,
+                           "error": r.error, "last_ok_ts": last_ok})
         if r.uploaded or r.failed:
             say(f"[upload] {r}")
         stop.wait(cfg.upload.poll_s)

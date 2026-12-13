@@ -6,6 +6,8 @@ the event log, so this role can crash or restart without touching anything else.
 answers 503 when any camera is stale, the live snapshot is old or a clock is off by more than 1 s
 (clock.py), so Docker, systemd or a fleet monitor can alert on one URL per store. Camera settings drift
 (camconfig.py) is shown per camera in /api/status and on the page but never fails health: footage is fine.
+`alerts` lists everything that needs a person (camera down, clock off, upload failing or stalled, disk past
+the eviction threshold) in one place; upload and disk problems lose no footage, so they don't fail health.
 """
 
 from __future__ import annotations
@@ -57,14 +59,44 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
                      "clock_drift_s": clk.get("camera_drift_s", {}).get(c.camera_id),
                      "config": conf.get(c.camera_id)})  # {"drift": {field: [now, wanted]}, "error"} or None
     disk = shutil.disk_usage(root if root.exists() else root.anchor)
+    used_pct = round(100 * disk.used / disk.total, 1)
     clock_issues = clocks.issues(clock)
+    up = upload_state(cfg, now)
+    alerts = [{"key": f"camera:{c['camera_id']}", "text": f"{c['camera_id']} down"}
+              for c in cams if not c["ok"]]
+    alerts += [{"key": "clock", "text": i} for i in clock_issues]
+    if up["problem"]:
+        alerts.append({"key": "upload", "text": up["problem"]})
+    if used_pct > cfg.retention.disk_high_pct:
+        alerts.append({"key": "disk", "text": f"disk {used_pct}% used, above "
+                       f"{cfg.retention.disk_high_pct:g}%: oldest footage is being evicted"})
     return {"store_id": cfg.site_id, "ts": now, "healthy": all(c["ok"] for c in cams) and not clock_issues,
+            "alerts": alerts, "upload": up,
             "live_snapshot_age_s": None if live_age is None else round(live_age, 1),
-            "disk": {"used_pct": round(100 * disk.used / disk.total, 1), "free_gb": round(disk.free / 1e9, 1),
+            "disk": {"used_pct": used_pct, "free_gb": round(disk.free / 1e9, 1),
                      "evict_above_pct": cfg.retention.disk_high_pct},
             "clock": {"ntp_offset_s": clk.get("ntp_offset_s"), "ntp_synced": clk.get("ntp_synced"),
                       "checked_ts": clk.get("ts"), "issues": clock_issues},
             "cameras": cams, "clips": clips, "events_per_hour": per_hour}
+
+
+def upload_state(cfg: StoreConfig, now: float) -> dict[str, Any]:
+    """The upload role's last pass (state/upload.json) and what is wrong with it, if anything."""
+    if cfg.upload.backend == "off":
+        return {"backend": "off", "problem": None}
+    try:
+        st = json.loads((cfg.store_dir / "state" / "upload.json").read_text())
+    except (OSError, ValueError):
+        st = {}
+    age = now - st["ts"] if "ts" in st else None
+    problem = None
+    if age is None or age > max(3 * cfg.upload.poll_s, 60):
+        problem = "upload role not running" if age is None else f"upload role silent for {age:.0f} s"
+    elif st.get("failed"):
+        since = f" since {now - st['last_ok_ts']:.0f} s" if st.get("last_ok_ts") else ""
+        problem = f"upload failing{since}: {st['failed']} files waiting ({st.get('error', '')})"
+    return {"backend": cfg.upload.backend, "age_s": None if age is None else round(age, 1), **st,
+            "problem": problem}
 
 
 def _counts(d: dict[str, int]) -> str:
@@ -100,6 +132,8 @@ def render(s: dict[str, Any]) -> str:
             f"{d['evict_above_pct']}%). Live snapshot age: {s['live_snapshot_age_s']} s. "
             f"Clips: {_counts(s['clips'])}. NTP offset: {s['clock']['ntp_offset_s']} s "
             f"(synced: {s['clock']['ntp_synced']}). {esc('; '.join(s['clock']['issues']))}</p>"
+            f"<p class={'bad' if s['alerts'] else 'ok'}>Alerts: "
+            f"{esc('; '.join(a['text'] for a in s['alerts']) or 'none')}</p>"
             "<table><tr><th>camera</th><th>role</th><th>state</th><th>rec age s</th><th>decode fps</th>"
             "<th>reconnects</th><th>clock drift s</th><th>camera config</th><th>events (1 h)</th>"
             f"</tr>{rows}</table>"

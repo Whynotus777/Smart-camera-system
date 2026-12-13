@@ -33,6 +33,26 @@ def test_collect_healthy_then_stale(cfg: StoreConfig):
     assert not stale["healthy"] and "ATTENTION" in render(stale)
 
 
+def test_upload_and_disk_problems_are_alerts_but_not_unhealthy(cfg: StoreConfig):
+    fresh_store(cfg)
+    assert collect(cfg)["alerts"] == [] and collect(cfg)["upload"]["problem"] is None  # backend off
+    cfg = cfg.model_copy(update={"upload": cfg.upload.model_copy(update={"backend": "local", "target": "/"})})
+    assert collect(cfg)["alerts"] == [{"key": "upload", "text": "upload role not running"}]
+    now = time.time()
+    state = {"ts": now, "failed": 2, "held": 0, "error": "a.mp4: ConnectionError", "last_ok_ts": now - 90}
+    write_json_atomic(cfg.store_dir / "state" / "upload.json", state)
+    s = collect(cfg, now=now)
+    assert s["healthy"] and s["alerts"][0]["text"].startswith("upload failing since 90 s: 2 files waiting")
+    write_json_atomic(cfg.store_dir / "state" / "upload.json", {**state, "failed": 0})
+    assert collect(cfg, now=now)["alerts"] == []
+    assert "silent for 600 s" in collect(cfg, now=now + 600)["upload"]["problem"]
+    tiny = cfg.retention.model_copy(update={"disk_high_pct": 0.01, "disk_low_pct": 0.005})
+    full = cfg.model_copy(update={"retention": tiny})
+    (disk,) = [a for a in collect(full, now=now)["alerts"] if a["key"] == "disk"]
+    assert "oldest footage is being evicted" in disk["text"]
+    assert "Alerts: disk" in render(collect(full, now=now))
+
+
 def test_http_endpoints(cfg: StoreConfig):
     stop = threading.Event()
     srv = serve(cfg, stop, port=0)

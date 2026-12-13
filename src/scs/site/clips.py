@@ -56,7 +56,7 @@ def cut_clip(segs: list[Segment], t0: float, t1: float, out: Path) -> tuple[floa
     try:
         atomic_ffmpeg(["-f", "concat", "-safe", "0", "-ss", f"{kf:.3f}", "-i", str(lst),
                        "-t", f"{end - segs[0].t0 - kf:.3f}", *"-map 0:v:0 -an -c copy".split(), *tag,
-                       *"-avoid_negative_ts make_zero -movflags +faststart".split()], out)
+                       *"-movflags +faststart".split()], out)  # -avoid_negative_ts keeps seeked-past packets
     finally:
         lst.unlink(missing_ok=True)
     return segs[0].t0 + kf, end
@@ -118,12 +118,16 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
         log.clip_attempt(job.event_id)
         e = log.event(job.event_id)
         out = clip_path(cfg.store_dir, e)
+        cut = out.with_name(f".{out.stem}.cut")  # the unblurred cut never sits at a path upload can see
         blur = cfg.privacy.blur_faces_on_export
         try:
             segs = segments_between(cfg.store_dir, job.camera_id, cfg.recording.segment_s, job.t0, job.t1)
-            t0, t1 = cut_clip(segs, job.t0, job.t1, out)
+            t0, t1 = cut_clip(segs, job.t0, job.t1, cut)
             if blur:
-                blur_video(out, out, blurrer())
+                blur_video(cut, out, blurrer())
+                cut.unlink()
+            else:
+                os.replace(cut, out)
             rec, reason = auto_label(cfg, manifest_record(cfg, e, out, t0, t1, blur))
             if reason:
                 enqueue(cfg.store_dir, rec, reason)  # queued first: a retry re-queues, never drops
@@ -132,6 +136,7 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
             done += 1
         except Exception as ex:  # noqa: BLE001 (one bad clip must not stop the queue)
             out.unlink(missing_ok=True)  # never leave an unblurred cut behind
+            cut.unlink(missing_ok=True)
             final = job.attempts + 1 >= max_attempts
             log.clip_failed(job.event_id, f"{type(ex).__name__}: {ex}", final)
             say(f"[clips] {job.event_id} {'failed' if final else 'will retry'}: {ex}")

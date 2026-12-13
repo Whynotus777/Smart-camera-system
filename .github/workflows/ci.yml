@@ -10,9 +10,9 @@ jobs:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - uses: astral-sh/setup-uv@v5  # Python 3.11 comes from .python-version
-      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg  # recorder and clip tests cut real video
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg zstd  # real video for recorder/clip tests; zstd unpacks MinIO
       - run: uv sync --frozen --extra dev --extra perception --extra upload  # exact versions from uv.lock
-      - run: uv run --frozen ruff check src tests
+      - run: uv run --frozen ruff check src tests scripts/soak_store.py
       - run: uv run --frozen mypy src/scs/contracts.py src/scs/bus.py src/scs/geometry.py src/scs/*/base.py src/scs/site
       - uses: actions/cache@v4  # Open Images face-recall set for the blur gate, fetched by script, not committed
         with:
@@ -27,6 +27,12 @@ jobs:
       - run: uv run --frozen python -m scs.site fetch-models  # YuNet weights, sha256 pinned
       - run: uv run --frozen pytest -m "not gpu and not data and not slow"
         env: {SCS_REQUIRE_FACE_EVAL: "1"}  # a missing eval set fails the blur gate instead of skipping it
+      - uses: actions/cache@v4  # pinned mediamtx + MinIO for the soak, sha256 checked on fetch
+        with:
+          path: data/soak-bin
+          key: soak-bin-${{ hashFiles('scripts/soak_store.py') }}
+      - run: uv run --frozen python scripts/soak_store.py fetch-bins --dir data/soak-bin
+      - run: uv run --frozen python scripts/soak_store.py run --bins data/soak-bin --out data/soak --smoke  # RTSP -> blur -> S3, re-scored
       - name: secret scan
         uses: gitleaks/gitleaks-action@v2
         env:

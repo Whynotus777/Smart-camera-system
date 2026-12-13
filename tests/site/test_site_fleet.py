@@ -34,6 +34,22 @@ def unplug(cfg: StoreConfig, cam: str) -> None:
     write_json_atomic(cfg.store_dir / "state" / "live.json", {"ts": time.time(), "cameras": live})
 
 
+def test_a_failing_upload_pages_after_down_after_s(cfg: StoreConfig, tmp_path: Path):
+    cfg = cfg.model_copy(update={"upload": cfg.upload.model_copy(update={"backend": "local", "target": "/"})})
+    stop = threading.Event()
+    srv = serve(cfg, stop, port=0)
+    try:
+        fresh_store(cfg)
+        write_json_atomic(cfg.store_dir / "state" / "upload.json",
+                          {"ts": time.time(), "failed": 1, "error": "e", "last_ok_ts": None})
+        mon, t0 = Monitor(fleet(tmp_path, f"http://127.0.0.1:{srv.server_port}")), time.time()
+        assert mon.step(t0) == []
+        (alert,) = mon.step(t0 + 300)
+        assert alert["key"] == "upload" and "upload failing" in alert["text"]
+    finally:
+        stop.set()
+
+
 def test_unplugged_camera_alerts_after_5_min_then_resolves(cfg: StoreConfig, tmp_path: Path):
     stop = threading.Event()
     srv = serve(cfg, stop, port=0)

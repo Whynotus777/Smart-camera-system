@@ -50,17 +50,32 @@ def test_clip_is_cut_and_manifested(cfg: StoreConfig):
     assert log.clip_counts() == {"done": 1} and process_due(cfg, log, time.time()) == 0
 
 
+def test_a_window_mid_segment_starts_at_its_keyframe_not_the_segment_start(cfg: StoreConfig):
+    need_ffmpeg()
+    cfg = cfg.model_copy(update={"recording": cfg.recording.model_copy(update={"segment_s": 6})})
+    t0 = float(int(time.time()) // 6 * 6 - 600)
+    make_segments(cfg, "cam01", t0, 1)  # keyframe every 1 s
+    log = EventLog(cfg.store_dir / "db" / "events.sqlite")
+    log.add([pickup(t0 + 4.0)], {"evt1": (t0 + 3.5, t0 + 5.5)})
+    assert process_due(cfg, log, time.time()) == 1
+    clip = clip_path(cfg.store_dir, log.event("evt1"))
+    assert video_stream(clip)["duration"] == pytest.approx(2.5, abs=0.15)  # from the keyframe at t0+3
+
+
 def test_blur_pass_reencodes_every_frame(cfg: StoreConfig, tmp_path):
     cfg = cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={"blur_faces_on_export": True})})
     log, _ = setup(cfg)
     seen = []
 
+    clip = clip_path(cfg.store_dir, log.event("evt1"))
+
     def fake_faces(frame):
+        assert not clip.exists()  # while blurring, the unblurred cut is only a dot-file upload ignores
         seen.append(frame.shape)
         return [(10, 10, 40, 40)]
 
     assert process_due(cfg, log, time.time(), blurrer=lambda: FaceBlurrer(fake_faces)) == 1
-    clip = clip_path(cfg.store_dir, log.event("evt1"))
+    assert [p.name for p in clip.parent.iterdir()] == [clip.name]
     assert video_stream(clip)["codec_name"] == "h264" and len(seen) == 35
     (rec,) = read_manifest(cfg.store_dir.glob("manifests/*.jsonl"))
     assert rec["face_blurred"] is True

@@ -102,6 +102,13 @@ Staging protocol for `lab_mock_aisle` (so labels are cheap and useful):
   camera at 2.4 m and one at 3.0 m.
 - Consent forms from every actor; footage stays on the workstation.
 
+## Test-only tools (fetched by script, never shipped to a store)
+
+| Tool | License | Use |
+|---|---|---|
+| mediamtx v1.22.1 | MIT | RTSP server for simulated cameras (`scripts/soak_store.py`) |
+| MinIO RELEASE.2025-10-15T17-29-55Z (conda-forge build) | AGPL-3.0 | local S3 endpoint for the soak; unmodified, not distributed |
+
 ## Pretrained models
 
 | id | License | Use | Notes |
