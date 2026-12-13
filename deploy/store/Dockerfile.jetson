@@ -37,6 +37,7 @@ ARG TORCH_SHA256=f360db283b1249b36a97b332bf8688917d9c7dbde4bc5120a03ae7a7e5a5d32
 ARG WITH_TORCH=1
 COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python
+RUN apt-get update && apt-get install -y -q --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN uv venv --python 3.12 /opt/venv
 RUN if [ "$WITH_TORCH" = 1 ]; then \
         curl -fsSL "$TORCH_WHEEL" -o /tmp/torch.whl && echo "$TORCH_SHA256  /tmp/torch.whl" | sha256sum -c - \
