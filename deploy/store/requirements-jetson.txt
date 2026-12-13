@@ -691,6 +691,10 @@ numpy==2.5.5 ; python_full_version >= '3.12' \
     #   scs
     #   torchvision
     #   transformers
+nvidia-ml-py==13.620.70 \
+    --hash=sha256:47bec673ded939be02a019da44d0fbe241af2f257679e7dbe15b569fb1547ffb \
+    --hash=sha256:fc0f62c93a180e6b19ab3f95942aca08d6139ed4208968c95863af499605d201
+    # via scs
 onnx==1.23.2 \
     --hash=sha256:008cb0467b2bbee41448acc7da8b6f4e704624cb0d327a2d5adafc7ce19bc5b8 \
     --hash=sha256:0100e6c3f30db8ff10876d8cfd0cb27296166d5a612ab37c3998e07e83b3fde8 \

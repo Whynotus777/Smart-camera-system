@@ -11,7 +11,7 @@ keep, text = True, sys.stdin.read()
 out = []
 for line in text.splitlines(keepends=True):
     if re.match(r"[A-Za-z0-9]", line):
-        keep = not re.match(r"(nvidia-|triton|cuda-)", line)
+        keep = not re.match(r"(nvidia-.*-cu12|triton|cuda-)", line)
     if keep:
         out.append(line)
 sys.stdout.write("".join(out))'
