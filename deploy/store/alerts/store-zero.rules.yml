@@ -1,0 +1,45 @@
+# Prometheus alert rules for one Store Zero box, evaluated against the gauges and counters its status role serves at /metrics.
+groups:
+  - name: store-zero
+    rules:
+      - alert: StoreZeroCameraDown
+        expr: scs_camera_up == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "Camera {{ $labels.camera }} at {{ $labels.store }} has recorded or decoded nothing fresh for over 1 min"
+
+      - alert: StoreZeroReconnectStorm
+        expr: increase(scs_camera_reconnects_total[10m]) > 5
+        for: 2m
+        labels: {severity: warn}
+        annotations:
+          summary: "Camera {{ $labels.camera }} at {{ $labels.store }} reconnected more than 5 times in 10 min"
+
+      - alert: StoreZeroDecodeErrorsRising
+        expr: increase(scs_camera_decode_errors_total[10m]) > 0
+        for: 5m
+        labels: {severity: warn}
+        annotations:
+          summary: "Camera {{ $labels.camera }} at {{ $labels.store }} keeps hitting ingest decode errors"
+
+      - alert: StoreZeroFramesDropped
+        expr: increase(scs_camera_frames_dropped_total[5m]) > 0
+        for: 5m
+        labels: {severity: warn}
+        annotations:
+          summary: "Analytics at {{ $labels.store }} is dropping frames from {{ $labels.camera }}: the live role is behind"
+
+      - alert: StoreZeroDiskLow
+        expr: scs_disk_used_percent > scs_disk_evict_above_percent - 5
+        for: 10m
+        labels: {severity: warn}
+        annotations:
+          summary: "Disk at {{ $labels.store }} is within 5 points of the eviction line ({{ $value | printf \"%.1f\" }}% used)"
+
+      - alert: StoreZeroStatusUnreachable
+        expr: up{job="store-zero"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "The status role of {{ $labels.instance }} is not answering scrapes"

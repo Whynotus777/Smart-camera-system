@@ -1,0 +1,89 @@
+# promtool unit tests: each Store Zero alert fires on the series that should raise it and stays quiet on healthy ones.
+rule_files:
+  - store-zero.rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'scs_camera_up{store="s",camera="cam01"}'
+        values: '1 1 0 0 0 0'
+      - series: 'scs_camera_up{store="s",camera="cam02"}'
+        values: '1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StoreZeroCameraDown
+        exp_alerts:
+          - exp_labels: {severity: page, store: s, camera: cam01}
+            exp_annotations:
+              summary: "Camera cam01 at s has recorded or decoded nothing fresh for over 1 min"
+
+  - interval: 1m
+    input_series:
+      - series: 'scs_camera_reconnects_total{store="s",camera="cam01"}'
+        values: '0 2 4 6 8 10 12 14'
+      - series: 'scs_camera_reconnects_total{store="s",camera="cam02"}'
+        values: '0 0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: StoreZeroReconnectStorm
+        exp_alerts:
+          - exp_labels: {severity: warn, store: s, camera: cam01}
+            exp_annotations:
+              summary: "Camera cam01 at s reconnected more than 5 times in 10 min"
+
+  - interval: 1m
+    input_series:
+      - series: 'scs_camera_decode_errors_total{store="s",camera="cam01"}'
+        values: '0 1 2 3 4 5 6 7 8 9'
+      - series: 'scs_camera_decode_errors_total{store="s",camera="cam02"}'
+        values: '0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: StoreZeroDecodeErrorsRising
+        exp_alerts:
+          - exp_labels: {severity: warn, store: s, camera: cam01}
+            exp_annotations:
+              summary: "Camera cam01 at s keeps hitting ingest decode errors"
+
+  - interval: 1m
+    input_series:
+      - series: 'scs_camera_frames_dropped_total{store="s",camera="cam01"}'
+        values: '0 0 3 6 9 12 15 18 21'
+      - series: 'scs_camera_frames_dropped_total{store="s",camera="cam02"}'
+        values: '0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: StoreZeroFramesDropped
+        exp_alerts:
+          - exp_labels: {severity: warn, store: s, camera: cam01}
+            exp_annotations:
+              summary: "Analytics at s is dropping frames from cam01: the live role is behind"
+
+  - interval: 1m
+    input_series:
+      - series: 'scs_disk_used_percent{store="s"}'
+        values: '70 82 82 82 82 82 82 82 82 82 82 82 82 82'
+      - series: 'scs_disk_evict_above_percent{store="s"}'
+        values: '85 85 85 85 85 85 85 85 85 85 85 85 85 85'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: StoreZeroDiskLow
+        exp_alerts:
+          - exp_labels: {severity: warn, store: s}
+            exp_annotations:
+              summary: "Disk at s is within 5 points of the eviction line (82.0% used)"
+      - eval_time: 0m
+        alertname: StoreZeroDiskLow
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="store-zero",instance="box1"}'
+        values: '1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StoreZeroStatusUnreachable
+        exp_alerts:
+          - exp_labels: {severity: page, job: store-zero, instance: box1}
+            exp_annotations:
+              summary: "The status role of box1 is not answering scrapes"
