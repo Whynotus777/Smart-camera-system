@@ -65,7 +65,7 @@ RUN mkdir -p /out && if [ "$WITH_TORCH" = 1 ]; then \
 
 FROM ${RUNTIME_BASE}
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        chrony curl ca-certificates libx264-163 libx265-199 \
+        chrony curl ca-certificates libx264-163 libx265-199 libopenblas0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg /opt/ffmpeg /opt/ffmpeg
 COPY --from=ffmpeg /usr/local/lib/libnvmpi* /usr/local/lib/
