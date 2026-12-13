@@ -70,33 +70,21 @@ YAML
 compose standby "$W/standby.env" --profile standby up -d standby status
 wait_state watching 60 || fail "standby never started watching"
 sleep 25  # let the primary record a while
-T_BEGIN=$(now)
-
-compose primary "$W/primary.env" stop -t 2 record status >/dev/null; T_STOP=$(now)
-wait_state active 90 || fail "standby did not take over"
-TAKEOVER=$(since "$T_STOP")
-
-sleep 30  # the standby records while the primary is down
-compose primary "$W/primary.env" start record status >/dev/null; T_BACK=$(now)
-wait_state watching 90 || fail "standby did not hand back"
-HANDBACK=$(since "$T_BACK")
-sleep 25
-T_END=$(now)
-
-sudo chmod -R a+rX /srv/scs /srv/scs/standby
-GAPS=$(python3 "$REPO/deploy/store/drill_gap.py" $SEGMENT_S "$T_BEGIN" "$T_END" cam01,cam02 /srv/scs/ci-store /srv/scs/standby/ci-store)
-WORST=$(python3 -c "import ast,sys; print(max(ast.literal_eval(sys.argv[1]).values()))" "$GAPS")
+# the same drill an Orin runs on day one: scripts/orin_bringup.sh --only-drill, with SCS_PRIMARY_STORE_DIR set so it also
+# measures the recording gap across both stores and checks it against the budget
+export SCS_DRILL_STOP_CMD="$(declare -f compose); compose primary '$W/primary.env' stop -t 2 record status"
+export SCS_DRILL_START_CMD="$(declare -f compose); compose primary '$W/primary.env' start record status"
+export SCS_STORE_DIR=/srv/scs/standby/ci-store SCS_PRIMARY_STORE_DIR=/srv/scs/ci-store SCS_SEGMENT_S=$SEGMENT_S
+export SCS_DRILL_TAKEOVER_BUDGET=$TAKEOVER_BUDGET SCS_DRILL_GAP_BUDGET=$GAP_BUDGET SCS_BRINGUP_STATE=$W/bringup
+export SCS_BASE SCS_ENGINE_DEPS REPO W
+sleep 25  # let the primary record a while
+sudo chmod -R a+rX /srv/scs
+OK=PASS; "$REPO/scripts/orin_bringup.sh" "$W/bundle" --only-drill || OK=FAIL
+DETAIL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["checks"][-1]["detail"])' "$W/bringup/bringup.json")
 LEDGER=$(sudo cat /srv/scs/standby/ci-store/state/failover.jsonl | python3 -c 'import json,sys; print(" -> ".join(json.loads(l)["event"] for l in sys.stdin))')
-OK=PASS
-awk -v t="$TAKEOVER" -v b="$TAKEOVER_BUDGET" 'BEGIN { exit !(t <= b) }' || OK=FAIL
-awk -v g="$WORST" -v b="$GAP_BUDGET" 'BEGIN { exit !(g <= b) }' || OK=FAIL
 {
   echo "### Failover drill: $OK"
-  echo "Primary recorder and status stopped, standby took over, primary restarted, standby handed back. Stub cameras, CPU image."
-  echo; echo "| measure | value | budget |"; echo "|---|---|---|"
-  echo "| takeover after the primary stopped | $TAKEOVER s | $TAKEOVER_BUDGET s (down_polls $DOWN_POLLS x poll_s $POLL_S + slack) |"
-  echo "| handback after the primary returned | $HANDBACK s | up_polls $UP_POLLS x poll_s $POLL_S + slack |"
-  echo "| largest recording gap, primary + standby segments | $WORST s $GAPS | $GAP_BUDGET s |"
-  echo; echo "Ledger: $LEDGER"
+  echo "Run by scripts/orin_bringup.sh --only-drill: primary recorder and status stopped, standby took over, primary restarted, standby handed back. Stub cameras, CPU image."
+  echo; echo "$DETAIL"; echo; echo "Ledger: $LEDGER"
 } | tee -a "$SUMMARY"
-[[ $OK == PASS ]]
+[[ $OK == PASS ]] || fail "bring-up drill: $DETAIL"

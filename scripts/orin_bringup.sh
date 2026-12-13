@@ -3,7 +3,7 @@
 # H.265 clip (with CPU load), RTSP reachability of the configured cameras, restore.sh as a standby, and a forced failover
 # drill; writes state/bringup.json and prints a summary. --dry-run only lists the checks and runs the offline ones.
 #
-#   sudo scripts/orin_bringup.sh BUNDLE [--dry-run] [--skip-drill]
+#   sudo scripts/orin_bringup.sh BUNDLE [--dry-run] [--skip-drill] [--only-drill]
 #
 # BUNDLE is the restore.sh bundle of the store. Camera URLs are read from the environment (or /etc/scs/store.env), never
 # from the repo, and are never printed. SCS_IMAGE names the image to test (default scs-site:jetson).
@@ -11,16 +11,17 @@ set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=${SCS_IMAGE:-scs-site:jetson}
-BUNDLE=""; DRY=0; DRILL=1
+BUNDLE=""; DRY=0; DRILL=1; ONLY_DRILL=0
 for a in "$@"; do
   case $a in
     --dry-run) DRY=1 ;;
     --skip-drill) DRILL=0 ;;
+    --only-drill) ONLY_DRILL=1 ;;  # the CI drill job: no GPU, cameras or restore on that runner
     -*) echo "unknown option $a" >&2; exit 2 ;;
     *) BUNDLE=$a ;;
   esac
 done
-[[ -n $BUNDLE ]] || { echo "usage: orin_bringup.sh BUNDLE [--dry-run] [--skip-drill]" >&2; exit 2; }
+[[ -n $BUNDLE ]] || { echo "usage: orin_bringup.sh BUNDLE [--dry-run] [--skip-drill] [--only-drill]" >&2; exit 2; }
 [[ -f /etc/scs/store.env && -z ${SCS_CAM01_RTSP_MAIN:-} ]] && { set -a; . /etc/scs/store.env; set +a; }
 
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
@@ -33,6 +34,7 @@ in_image() { docker run --rm --runtime nvidia -e LD_LIBRARY_PATH=/usr/local/lib:
 
 echo "== Orin bring-up$( ((DRY)) && echo ' (dry run: nothing is started or changed)')"
 
+run_checks() {
 # 1. NVIDIA container runtime
 if ((DRY)); then record nvidia-runtime SKIP "would check docker info for the nvidia runtime"
 elif docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then record nvidia-runtime PASS "docker knows the nvidia runtime"
@@ -95,6 +97,9 @@ else
   if out=$("$REPO/deploy/store/restore.sh" "$BUNDLE" --standby ${SCS_PRIMARY_URL:+--peer "$SCS_PRIMARY_URL"} 2>&1); then record restore-standby PASS "$(grep -o 'live as .*' <<<"$out" | tail -1)"
   else record restore-standby FAIL "restore.sh --standby failed: $(tail -1 <<<"$out")"; fi
 fi
+
+}
+((ONLY_DRILL)) || run_checks
 
 # 6. forced failover drill: the standby must take over when the primary stops answering, then hand back.
 # SCS_DRILL_STOP_CMD / SCS_DRILL_START_CMD stop and start the primary's recorder and status (an ssh command, from env, never
