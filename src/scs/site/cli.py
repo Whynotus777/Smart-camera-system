@@ -43,6 +43,10 @@ def cmd_validate(a: argparse.Namespace) -> int:
     issues = check(cfg)
     for i in issues:
         print("!", i)
+    for c in cfg.cameras:
+        shelves = [z.id for z in c.zones if z.type in cfg.interaction.zone_types]
+        print(f"  {c.camera_id}: zones v{c.zones_version}, shelf zones {', '.join(shelves) or '-'}, "
+              f"reach by {'pose' if c.pose else 'person box + motion'}")
     pose = sum(c.pose for c in cfg.cameras)
     print(f"{cfg.site_id}: {len(cfg.cameras)} cameras ({pose} with pose), data in {cfg.store_dir}, "
           f"{'OK' if not issues else f'{len(issues)} issue(s)'}")

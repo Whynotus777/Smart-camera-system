@@ -25,6 +25,7 @@ Reason = Literal["safety", "uncertain", "audit"]
 Labeler = Callable[[dict], tuple[str | None, str | None, float]]  # manifest line -> (action, sku, confidence)
 ACTIONS = ("pickup", "putback", "touch_only", "conceal", "none")
 EVENT_ACTION = {"pickup_candidate": "pickup", "conceal_candidate": "conceal"}
+SHELF_ACTION = {"pickup": "pickup", "put_back": "putback", "touch": "touch_only"}  # shelf.py type -> label
 LABEL_CONFIG = f"""<View>
   <Header value="$reason"/>
   <Video name="video" value="$video"/>
@@ -38,7 +39,8 @@ LABEL_CONFIG = f"""<View>
 def event_labeler(rec: dict) -> tuple[str | None, str | None, float]:
     """The live model's own call: action from the event kind, SKU only when the shelf has one candidate."""
     skus = rec.get("sku_candidates") or []
-    action = EVENT_ACTION.get(rec.get("kind") or "", EVENT_ACTION.get(rec["event_type"]))
+    action = SHELF_ACTION.get(rec.get("action") or "") or EVENT_ACTION.get(
+        rec.get("kind") or "", EVENT_ACTION.get(rec["event_type"]))
     return action, skus[0] if len(skus) == 1 else None, float(rec["confidence"])
 
 

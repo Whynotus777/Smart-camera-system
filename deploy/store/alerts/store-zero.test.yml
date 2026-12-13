@@ -101,3 +101,19 @@ tests:
           - exp_labels: {severity: page, store: s}
             exp_annotations:
               summary: "A face survived the blur at s: a clip was quarantined and not uploaded"
+
+  - interval: 10m
+    input_series:
+      - series: 'scs_shelf_events_total{store="s",type="pickup"}'
+        values: '5x30'
+      - series: 'scs_shelf_events_total{store="s",type="touch"}'
+        values: '2x30'
+      - series: 'scs_shelf_events_total{store="t",type="pickup"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: StoreZeroNoShelfEvents
+        exp_alerts:
+          - exp_labels: {severity: warn, store: s}
+            exp_annotations:
+              summary: "No shelf reach was classified at s in 3 h: check cameras, zones and the live role"

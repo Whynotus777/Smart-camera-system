@@ -50,6 +50,7 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
     q = quarantine_stats(root)
     try:
         per_cam, per_hour, clips = log.per_camera(now - 3600), log.per_hour(now - 86400), log.clip_counts()
+        shelf = log.shelf_counts()
     finally:
         log.close()
     cams = []
@@ -100,7 +101,7 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
             "clock": {"ntp_offset_s": clk.get("ntp_offset_s"), "ntp_synced": clk.get("ntp_synced"),
                       "checked_ts": clk.get("ts"), "issues": clock_issues},
             "cameras": cams, "clips": clips, "events_per_hour": per_hour,
-            "quarantine": q}
+            "quarantine": q, "shelf_events": shelf}
 
 
 def upload_state(cfg: StoreConfig, now: float) -> dict[str, Any]:

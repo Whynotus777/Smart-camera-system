@@ -122,6 +122,12 @@ class EventLog:
         self.db.execute("UPDATE clips SET status='quarantined', error=?, path=?, updated=? WHERE event_id=?",
                         (reason[:500], str(path), time.time(), event_id))
 
+    def shelf_counts(self) -> dict[str, int]:
+        """Classified shelf events (pickup, put_back, touch) among the events still kept, by type."""
+        rows = self.db.execute("SELECT json_extract(json, '$.data.action') AS a, COUNT(*) FROM events "
+                               "WHERE a IS NOT NULL GROUP BY a")
+        return dict(rows.fetchall())
+
     def clip_counts(self) -> dict[str, int]:
         return dict(self.db.execute("SELECT status, COUNT(*) FROM clips GROUP BY status").fetchall())
 

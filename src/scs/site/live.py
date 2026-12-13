@@ -33,6 +33,7 @@ from scs.perception.pose_smooth import LivePoseSmoother
 from scs.site.config import StoreCamera, StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.interaction import ShelfInteractionDetector, ZoneDwell
+from scs.site.shelf import MotionInteractionDetector, ShelfChange
 
 COUNTERS = ("analysed", "detections", "poses", "events")
 
@@ -43,7 +44,9 @@ class CameraState:
     frame_s: float  # nominal camera frame interval, for the detect-rate throttle
     tracker: Tracker
     smoother: LivePoseSmoother | None  # None = no pose on this camera
-    shelf: ShelfInteractionDetector
+    shelf: ShelfInteractionDetector | None
+    motion: MotionInteractionDetector | None
+    change: ShelfChange
     dwell: ZoneDwell
     epoch: int = -1
     next_ts: float = -math.inf
@@ -62,9 +65,12 @@ class LiveService:
 
     def _fresh(self, cam: StoreCamera, epoch: int) -> CameraState:
         zones = list(cam.zones)
+        pose_on, ic = cam.pose and self.estimator is not None, self.cfg.interaction  # no pose: box + motion
         return CameraState(cam, 1.0 / self.cfg.profile(cam).main_stream.fps, self.tracker_factory(),
-                           LivePoseSmoother() if cam.pose and self.estimator else None,
-                           ShelfInteractionDetector(cam.camera_id, zones, self.cfg.interaction, epoch),
+                           LivePoseSmoother() if pose_on else None,
+                           ShelfInteractionDetector(cam.camera_id, zones, ic, epoch) if pose_on else None,
+                           None if pose_on else MotionInteractionDetector(cam.camera_id, zones, ic, epoch),
+                           ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version),
                            ZoneDwell(cam.camera_id, zones, epoch))
 
     def due(self, ref: FrameRef) -> bool:
@@ -74,7 +80,7 @@ class LiveService:
             return False
         if ref.epoch != st.epoch:
             if st.epoch >= 0:  # a reconnect is a discontinuity: close what was open, restart tracks
-                self.commit(st.shelf.flush() + st.dwell.flush())
+                self.commit(self._closing(st))
                 counts = st.counts
                 st = self.cams[ref.camera_id] = self._fresh(st.cam, ref.epoch)
                 st.counts = counts
@@ -101,8 +107,13 @@ class LiveService:
             st.counts["detections"] += len(dets)
             if st.smoother is not None:
                 posed.append((st, ref, img, tracks))
-        for (st, ref, _, tracks), poses in zip(posed, self._poses(posed), strict=True):
-            events += st.shelf.update(ref, poses, tracks)
+            elif st.motion is not None:
+                closed = st.motion.update(ref, img, tracks)
+                events += st.change.update(img, st.motion.busy, closed)
+        for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
+            assert st.shelf is not None
+            closed = st.shelf.update(ref, poses, tracks)
+            events += st.change.update(img, {zid for (_, zid) in st.shelf.visits}, closed)
         self.commit(events)
         return events
 
@@ -136,7 +147,13 @@ class LiveService:
 
     def flush(self) -> None:
         for st in self.cams.values():
-            self.commit(st.shelf.flush() + st.dwell.flush())
+            self.commit(self._closing(st))
+
+    @staticmethod
+    def _closing(st: CameraState) -> list[Event]:
+        """Reconnect or shutdown: every open reach and dwell closes; reaches cut short have no after-view."""
+        reaches = (st.shelf.flush() if st.shelf else []) + (st.motion.flush() if st.motion else [])
+        return st.change.flush(reaches) + st.dwell.flush()
 
     def snapshot(self, ingest: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
         ingest = ingest or {}

@@ -36,6 +36,7 @@ class StoreZone(Zone):
 
 class StoreCamera(CameraInstall):
     zones: list[StoreZone] = Field(default_factory=list)  # type: ignore[assignment]
+    zones_version: int = Field(default=1, ge=1)  # bump on any polygon change; shelf events record it
     role: Literal["overhead", "shelf", "entrance", "checkout"] = "overhead"
     record: bool = True  # continuous segments to disk (stream copy, no GPU)
     analytics: bool = True  # decode + detect + track on the GPU
@@ -233,6 +234,29 @@ class StoreConfig(SiteConfig):
         return cls.model_validate(raw)
 
 
+def _polygon_ok(poly: list) -> bool:
+    """A zone polygon needs distinct vertices, a positive area and no two non-adjacent edges that cross."""
+    n = len(poly)
+    if n < 3 or len({tuple(p) for p in poly}) != n:
+        return False
+    twice_area = sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n))
+    if abs(twice_area) < 1e-6:
+        return False
+
+    def side(a: tuple, b: tuple, c: tuple) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    edges = [(poly[i], poly[(i + 1) % n]) for i in range(n)]
+    for i in range(n):
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue  # adjacent through the closing edge
+            (a, b), (c, d) = edges[i], edges[j]
+            if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0:
+                return False
+    return True
+
+
 def check(cfg: StoreConfig, profiles_dir: Path = PROFILES_DIR) -> list[str]:
     """Problems the schema can't see: missing camera profiles, unset secrets, pose cameras without zones."""
     issues = [f"{c.camera_id}: no camera profile {c.profile_id!r}" for c in cfg.cameras
@@ -246,6 +270,8 @@ def check(cfg: StoreConfig, profiles_dir: Path = PROFILES_DIR) -> list[str]:
     issues += [f"{c.camera_id}: pose is on but no {'/'.join(cfg.interaction.zone_types)} zone is drawn"
                for c in cfg.cameras
                if c.pose and not any(z.type in cfg.interaction.zone_types for z in c.zones)]
+    issues += [f"{c.camera_id}: zone {z.id} has a self-intersecting or degenerate polygon"
+               for c in cfg.cameras for z in c.zones if not _polygon_ok(z.polygon)]
     if cfg.planograms:  # once the store's sheet is loaded, every referenced planogram id must be in it
         issues += [f"{c.camera_id}: zone {z.id} planogram {z.planogram!r} has no SKU list"
                    for c in cfg.cameras for z in c.zones if z.planogram and z.planogram not in cfg.planograms]

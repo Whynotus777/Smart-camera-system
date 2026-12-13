@@ -30,7 +30,8 @@ from scs.site.config import StoreCamera, StoreConfig, check
 
 SCHEMA = "scs.commission/1"
 RULES = Path(__file__).resolve().parents[3] / "deploy" / "store" / "alerts" / "store-zero.rules.yml"
-FIGURE = Path(__file__).resolve().parents[3] / "tests" / "data" / "people" / "figure2.jpg"
+FIGURE = Path(__file__).parent / "assets" / "selftest_figure.jpg"  # AI-generated, shipped with the code
+FIGURE_SHA256 = "dba8750855ccb0bd4a3f7c72599d715a6e5633880c09abfbb6354f43e447d336"
 MIN_SELFTEST_H = 720
 MIN_DECODED = 15  # frames that must decode from each stream
 
@@ -299,9 +300,10 @@ def blur_selftest(cfg: StoreConfig, deps: Deps) -> Result:
     ]
     if left := surviving_faces(out, regions, p.audit_conf):
         problems.append(f"the audit found {len(left)} face(s) outside the pixelated regions")
-    fig = cv2.imread(str(FIGURE))  # an AI-generated figure (not a real person) whose face YuNet scores ~0.9
+    pinned = FIGURE.is_file() and sha256(FIGURE) == FIGURE_SHA256  # a generated person; YuNet scores it ~0.9
+    fig = cv2.imread(str(FIGURE)) if pinned else None
     if fig is None:
-        problems.append(f"the generated figure {FIGURE.name} is missing")
+        problems.append(f"the self-test figure {FIGURE.name} is missing or does not match its pinned sha256")
     else:
         fh = h // 2
         fig = cv2.resize(fig, (int(fig.shape[1] * fh / fig.shape[0]), fh))

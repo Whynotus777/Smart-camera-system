@@ -45,7 +45,7 @@ def test_clip_is_cut_and_manifested(cfg: StoreConfig):
     (rec,) = read_manifest([manifest_path(cfg.store_dir, e.ts)])
     assert rec["clip_id"] == "evt1" and rec["clip"].startswith("clips/") and rec["aisle"] == "1"
     assert rec["planogram"] == "A1-L" and rec["zone_type"] == "shelf" and rec["face_blurred"] is False
-    assert rec["schema"] == "scs.site.manifest/2"
+    assert rec["schema"] == "scs.site.manifest/3"
     assert rec["sku_candidates"] == ["sku-cola-12oz", "sku-chips-bbq"]
     assert rec["clip_t0"] == t0 + 2.0 and rec["clip_t1"] == t0 + 5.5
     assert rec["event_offset_s"] == pytest.approx(1.5)

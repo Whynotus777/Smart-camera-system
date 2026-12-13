@@ -33,7 +33,7 @@ from scs.site.hwvideo import CPU, VideoSelector
 from scs.site.labeling import auto_label, enqueue
 from scs.site.recorder import Segment, segments_between
 
-MANIFEST_SCHEMA = "scs.site.manifest/2"  # /2 adds sku_candidates
+MANIFEST_SCHEMA = "scs.site.manifest/3"  # /2 adds sku_candidates, /3 the shelf action and shelf_event
 FOOTAGE_GRACE_S = 5.0  # wait this long past a segment's nominal end for ffmpeg to close it
 
 
@@ -93,6 +93,7 @@ def manifest_record(cfg: StoreConfig, e: Event, clip: Path, t0: float, t1: float
         "hands": e.data.get("hands", []), "confidence": e.confidence, "t_event": e.ts, "t_end": t_end,
         "clip": str(clip.relative_to(cfg.store_dir)), "clip_t0": t0, "clip_t1": t1,
         "event_offset_s": round(e.ts - t0, 3), "end_offset_s": round(t_end - t0, 3), "face_blurred": blurred,
+        "action": e.data.get("action"), "shelf_event": e.data.get("shelf_event"),
     }
 
 

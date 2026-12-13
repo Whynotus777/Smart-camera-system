@@ -66,6 +66,10 @@ def render(s: dict[str, Any]) -> str:
         g("scs_clips", "Clips by status.", n, status=status)
     g("scs_clips_quarantined_total", "Clips held back because a face survived the blur (post-blur audit).",
       s["clips"].get("quarantined", 0), "counter")
+    shelf = s.get("shelf_events") or {}
+    for action in ("pickup", "put_back", "touch"):  # every type always present, so 'no events' is visible
+        g("scs_shelf_events_total", "Classified shelf reaches still in the event log, by type.",
+          shelf.get(action, 0), "counter", type=action)
     q = s.get("quarantine") or {}
     g("scs_quarantine_purged_total", "Quarantined clips purged after their short retention.",
       q.get("purged_total"), "counter")

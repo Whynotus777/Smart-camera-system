@@ -49,3 +49,10 @@ groups:
         labels: {severity: page}
         annotations:
           summary: "A face survived the blur at {{ $labels.store }}: a clip was quarantined and not uploaded"
+
+      - alert: StoreZeroNoShelfEvents
+        expr: sum by (store) (increase(scs_shelf_events_total[3h])) == 0
+        for: 10m
+        labels: {severity: warn}
+        annotations:
+          summary: "No shelf reach was classified at {{ $labels.store }} in 3 h: check cameras, zones and the live role"
