@@ -9,10 +9,12 @@ import pytest
 from site_helpers import make_segments, need_ffmpeg
 
 from scs.contracts import Event, EventType
+from scs.site import hwvideo
 from scs.site.blur import MODEL_PATH, FaceBlurrer, video_stream
 from scs.site.clips import clip_path, manifest_path, process_due, read_manifest
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
+from scs.site.hwvideo import CPU_ENCODE, VideoSelector
 
 
 def pickup(ts: float) -> Event:
@@ -79,6 +81,31 @@ def test_blur_pass_reencodes_every_frame(cfg: StoreConfig, tmp_path):
     assert video_stream(clip)["codec_name"] == "h264" and len(seen) == 35
     (rec,) = read_manifest(cfg.store_dir.glob("manifests/*.jsonl"))
     assert rec["face_blurred"] is True
+
+
+def test_a_hardware_encoder_dying_mid_clip_exports_the_clip_on_cpu_blurred(cfg: StoreConfig, monkeypatch):
+    cfg = cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={"blur_faces_on_export": True})})
+    log, _ = setup(cfg)
+    dying = (*CPU_ENCODE, "-frames:v", "3")  # the encoder quits after three frames
+    monkeypatch.setitem(hwvideo.VENDORS, "nvidia", ((), (), dying))
+    said = []
+    probe = {"nvidia": {"decode": None, "encode": None}}
+    video = VideoSelector("auto", said.append, lambda v: probe.get(v, {"decode": "x", "encode": "x"}),
+                          state_file=cfg.store_dir / "state" / "video.json")
+    seen = []
+
+    def faces(frame):
+        seen.append(1)
+        return [(10, 10, 40, 40)]
+
+    assert process_due(cfg, log, time.time(), blurrer=lambda: FaceBlurrer(faces), video=video) == 1
+    clip = clip_path(cfg.store_dir, log.event("evt1"))
+    assert [p.name for p in clip.parent.iterdir()] == [clip.name]
+    assert video_stream(clip)["codec_name"] == "h264" and len(seen) > 35  # redone from frame 1 on CPU
+    (rec,) = read_manifest(cfg.store_dir.glob("manifests/*.jsonl"))
+    assert rec["face_blurred"] is True and log.clip_counts() == {"done": 1}
+    assert video.status()["fallbacks"] == 1 and video.get().name == "cpu"
+    assert "exported on CPU instead" in said[-1]
 
 
 def test_default_blurrer_is_the_configured_yunet(cfg: StoreConfig):

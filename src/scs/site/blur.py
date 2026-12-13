@@ -28,6 +28,7 @@ from typing import IO
 import numpy as np
 
 from scs.app.source import FFMPEG, FFPROBE, die_with_parent
+from scs.site.hwvideo import CPU, VideoPath
 
 Box = tuple[int, int, int, int]  # x, y, w, h in frame pixels
 Scored = tuple[Box, float]  # a detection and its confidence
@@ -193,26 +194,31 @@ def read_ahead(stream: IO[bytes], size: int, stop: threading.Event, depth: int =
         yield buf
 
 
-def blur_video(src: Path, dst: Path, blurrer: FaceBlurrer) -> int:
-    """Decode `src`, blur every frame, write browser-playable H.264 to `dst` atomically; returns frames."""
+class HwVideoError(RuntimeError):
+    """A hardware decoder or encoder failed on a clip; the same clip may still export on the CPU path."""
+
+
+def blur_video(src: Path, dst: Path, blurrer: FaceBlurrer, video: VideoPath = CPU) -> int:
+    """Decode `src`, blur every frame, write browser-playable H.264 to `dst` atomically; returns frames.
+    A failing hardware stage raises HwVideoError (the blur itself runs on the CPU either way)."""
     info = video_stream(src)
     w, h = int(info["width"]), int(info["height"])
     num, den = (info.get("avg_frame_rate") or "15/1").split("/")
     fps = (float(num) / float(den)) if float(den or 0) else 15.0
-    enc = os.environ.get("SCS_ENCODER", "libx264")
-    preset = "p4" if enc.endswith("nvenc") else "veryfast"
     tmp = dst.with_name(f".{dst.stem}.{os.getpid()}.blur.mp4")
-    dec = subprocess.Popen([FFMPEG, *"-v error -nostdin -i".split(), str(src),  # noqa: S603
+    dec = subprocess.Popen([FFMPEG, *"-v error -nostdin".split(), *video.decode, "-i", str(src),  # noqa: S603
                             *"-map 0:v:0 -f rawvideo -pix_fmt bgr24 -".split()],
                            stdout=subprocess.PIPE, preexec_fn=die_with_parent)
     dims = f"{w}x{h}"
-    out = subprocess.Popen([FFMPEG, *"-v error -y -f rawvideo -pix_fmt bgr24 -s".split(), dims,  # noqa: S603
-                            "-r", f"{fps:.3f}", "-i", "-", "-an", "-c:v", enc, "-preset", preset,
-                            *"-pix_fmt yuv420p -movflags +faststart".split(), str(tmp)],
+    out = subprocess.Popen([FFMPEG, *"-v error -y".split(), *video.encode_pre,  # noqa: S603
+                            *"-f rawvideo -pix_fmt bgr24 -s".split(), dims,
+                            "-r", f"{fps:.3f}", "-i", "-", "-an", *video.encode,
+                            *"-movflags +faststart".split(), str(tmp)],
                            stdin=subprocess.PIPE, preexec_fn=die_with_parent)
     assert dec.stdout is not None and out.stdin is not None
     n, size = 0, w * h * 3
     stop, sent = threading.Event(), deque[Future]()
+    broken = HwVideoError if video.hardware else RuntimeError
     writer = ThreadPoolExecutor(1)  # pipe writes overlap detection too; their errors surface below
     try:
         for buf in read_ahead(dec.stdout, size, stop):
@@ -225,12 +231,19 @@ def blur_video(src: Path, dst: Path, blurrer: FaceBlurrer) -> int:
             sent.popleft().result()
         out.stdin.close()
         if dec.wait(60) or out.wait(300) or n == 0:
-            raise RuntimeError(f"blur re-encode failed for {src.name} after {n} frames")
+            raise broken(f"blur re-encode failed for {src.name} after {n} frames ({video.name} path)")
         if n < 0.9 * info["duration"] * fps:
-            raise RuntimeError(f"{src.name}: decoder dropped frames ({n} of ~{info['duration'] * fps:.0f})")
+            raise broken(f"{src.name}: decoder dropped frames ({n} of ~{info['duration'] * fps:.0f})")
+        written = video_stream(tmp)["duration"]  # an encoder can quit early and still exit 0
+        if abs(written - n / fps) > max(0.5, 0.1 * n / fps):
+            raise broken(f"{src.name}: output is {written:.1f} s, not {n / fps:.1f} s ({video.name} path)")
         if blurrer.blanked > MAX_BLANK_FRAC * n:
             raise RuntimeError(f"{src.name}: face detector failed on {blurrer.blanked} of {n} frames")
         os.replace(tmp, dst)
+    except (OSError, ValueError) as ex:  # a hardware stage that died mid-clip closes its pipe
+        if video.hardware:
+            raise HwVideoError(f"{src.name} after {n} frames ({video.name} path): {ex}") from ex
+        raise
     finally:
         stop.set()
         writer.shutdown(wait=False, cancel_futures=True)

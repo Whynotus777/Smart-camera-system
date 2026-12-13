@@ -88,6 +88,8 @@ class Privacy(_Cfg):
         default_factory=dict)
     blur_work_side: int = Field(default=1280, ge=320)  # longest frame side the detector sees (px)
     blur_workers: int = Field(default=4, ge=1, le=16)  # clips blurred at once
+    # clip export decode/encode: "auto" opens NVIDIA, VAAPI, QSV in turn and takes the first that works
+    blur_video_path: Literal["auto", "cpu", "nvidia", "vaapi", "qsv"] = "auto"
 
 
 class Interaction(_Cfg):

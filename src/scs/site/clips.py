@@ -23,9 +23,10 @@ from pathlib import Path
 from scs.app.evidence import atomic_ffmpeg
 from scs.app.source import FFPROBE
 from scs.contracts import Event
-from scs.site.blur import FaceBlurrer, YuNetFaces, blur_video, video_stream
+from scs.site.blur import FaceBlurrer, HwVideoError, YuNetFaces, blur_video, video_stream
 from scs.site.config import StoreConfig
 from scs.site.eventlog import ClipJob, EventLog
+from scs.site.hwvideo import CPU, VideoSelector
 from scs.site.labeling import auto_label, enqueue
 from scs.site.recorder import Segment, segments_between
 
@@ -107,8 +108,10 @@ def read_manifest(paths: Iterable[Path]) -> list[dict]:
     return list(recs.values())
 
 
-def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable[[], FaceBlurrer]) -> dict:
-    """Cut, blur and return the manifest record of one clip; no unblurred bytes ever sit at its final path."""
+def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable[[], FaceBlurrer],
+                video: VideoSelector) -> dict:
+    """Cut, blur and return the manifest record of one clip; no unblurred bytes ever sit at its final path.
+    A hardware decoder or encoder that fails on the clip costs nothing: it is redone on the CPU path."""
     out = clip_path(cfg.store_dir, e)
     cut = out.with_name(f".{out.stem}.cut")  # the unblurred cut never sits at a path upload can see
     blur = cfg.privacy.blur_faces_on_export
@@ -116,7 +119,13 @@ def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable
         segs = segments_between(cfg.store_dir, job.camera_id, cfg.recording.segment_s, job.t0, job.t1)
         t0, t1 = cut_clip(segs, job.t0, job.t1, cut)
         if blur:
-            blur_video(cut, out, make_blurrer())
+            path = video.get()
+            try:
+                blur_video(cut, out, make_blurrer(), path)
+            except HwVideoError as ex:
+                out.unlink(missing_ok=True)
+                blur_video(cut, out, make_blurrer(), CPU)  # a fresh blurrer: its hold state is per clip
+                video.demote(path, str(ex))  # only once the CPU path proved the clip, not the GPU, was fine
             cut.unlink()
         else:
             os.replace(cut, out)
@@ -128,12 +137,14 @@ def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable
 
 
 def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str], None] = print,
-                blurrer: Callable[[], FaceBlurrer] | None = None, max_attempts: int = 5) -> int:
+                blurrer: Callable[[], FaceBlurrer] | None = None, max_attempts: int = 5,
+                video: VideoSelector | None = None) -> int:
     """Export every clip whose post-roll is on disk, privacy.blur_workers at a time; returns how many
     were written. Database and manifest writes stay on this thread."""
     p = cfg.privacy
     make = blurrer or (lambda: FaceBlurrer(YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf),
                                            p.blur_hold_frames))
+    video = video or VideoSelector("cpu", say)
     jobs = log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts)
     done = 0
     with ThreadPoolExecutor(p.blur_workers) as pool:
@@ -141,7 +152,7 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
         for job in jobs:
             log.clip_attempt(job.event_id)
             e = log.event(job.event_id)
-            futures[pool.submit(export_clip, cfg, e, job, make)] = (job, e)
+            futures[pool.submit(export_clip, cfg, e, job, make, video)] = (job, e)
         for fut in as_completed(futures):
             job, e = futures[fut]
             try:
@@ -162,7 +173,9 @@ def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = pr
         poll_s: float = 5.0) -> None:
     """The `clips` role: export due clips until `stop`."""
     log = EventLog(cfg.store_dir / "db" / "events.sqlite")
+    video = VideoSelector(cfg.privacy.blur_video_path, say, state_file=cfg.store_dir / "state" / "video.json")
+    video.get()  # probe and announce at start, not in the middle of the first clip
     while not stop.is_set():
-        if n := process_due(cfg, log, time.time(), say):
+        if n := process_due(cfg, log, time.time(), say, video=video):
             say(f"[clips] exported {n}")
         stop.wait(poll_s)
