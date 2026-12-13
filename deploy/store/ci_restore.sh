@@ -12,16 +12,19 @@ PEER=http://127.0.0.1:8781
 MEDIAMTX=https://github.com/bluenviron/mediamtx/releases/download/v1.22.1/mediamtx_v1.22.1_linux_amd64.tar.gz
 MEDIAMTX_SHA=654fefeaefacec7af6b439ab918cddef24189111a50a6df23ee29aa0c0c31d13  # same pin as scripts/soak_store.py
 export SCS_BASE=python:3.11-slim-bookworm SCS_ENGINE_DEPS="" SCS_SERVICES="record status" SCS_STORE=ci-store
+asroot() {  # the runner's sudo refuses -E, so pass the settings by hand
+  sudo env SCS_BASE="$SCS_BASE" SCS_ENGINE_DEPS="$SCS_ENGINE_DEPS" SCS_SERVICES="$SCS_SERVICES" SCS_STORE="$SCS_STORE" "$@"
+}
 ARGS=(); [[ $ROLE == standby ]] && ARGS=(--standby --peer "$PEER")
 now() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.0f", b - a }'; }
 cold() {  # no containers, no image, no build cache, no base image: what a fresh spare has
-  sudo -E docker compose -f "$REPO/deploy/store/compose.yaml" --profile standby down -t 3 >/dev/null 2>&1 || true
+  asroot docker compose -f "$REPO/deploy/store/compose.yaml" --profile standby down -t 3 >/dev/null 2>&1 || true
   sudo docker system prune -af >/dev/null
 }
 restore() {  # restore LABEL [bundle]: wall time of restore.sh plus the seconds until /healthz says 200
   local t0; t0=$(now)
-  sudo -E "$REPO/deploy/store/restore.sh" "${2:-$W/bundle}" "${ARGS[@]}" | tee "$W/$1.log"
+  asroot "$REPO/deploy/store/restore.sh" "${2:-$W/bundle}" "${ARGS[@]}" | tee "$W/$1.log"
   local wall; wall=$(since "$t0")
   local healthy="n/a (a standby is healthy only after it takes over)"
   if [[ $ROLE == primary ]]; then
@@ -64,7 +67,7 @@ fi
 sleep 3
 
 echo "building the image once, only to bundle it as scs-site.tar"
-t0=$(now); sudo -E docker compose -f "$REPO/deploy/store/compose.yaml" build >/dev/null
+t0=$(now); asroot docker compose -f "$REPO/deploy/store/compose.yaml" build >/dev/null
 BUILD_S=$(since "$t0")
 sudo docker save scs-site:latest -o "$W/bundle/scs-site.tar"; sudo chown "$USER" "$W/bundle/scs-site.tar"
 TAR_MB=$(( $(stat -c %s "$W/bundle/scs-site.tar") / 1000000 ))
@@ -77,7 +80,7 @@ restore "cold, image built on the box" "$W/nobuild"
 if [[ $ROLE == standby ]]; then  # kill the primary: the standby must take over within down_polls x poll_s
   kill "$(cat "$W/peer.pid")"; t0=$(now)
   until grep -q '"state": "active"' /srv/scs/ci-store/state/standby.json 2>/dev/null; do
-    [[ $(since "$t0") -lt 90 ]] || { echo "no takeover"; sudo docker compose -f "$REPO/deploy/store/compose.yaml" --profile standby logs standby; exit 1; }
+    [[ $(since "$t0") -lt 90 ]] || { echo "no takeover"; asroot docker compose -f "$REPO/deploy/store/compose.yaml" --profile standby logs standby; exit 1; }
     sleep 1
   done
   TAKEOVER="takeover $(since "$t0") s after the primary died"
