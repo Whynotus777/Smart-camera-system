@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # First day on a real Orin, one command: checks the NVIDIA container runtime, torch on CUDA, hevc_nvmpi decoding a short
-# H.265 clip (with CPU load), RTSP reachability of the configured cameras, restore.sh as a standby, and a forced failover
+# H.265 clip (with CPU load), the D-FINE TensorRT engine build, RTSP reachability of the configured cameras, restore.sh as a standby, and a forced failover
 # drill; writes state/bringup.json and prints a summary. --dry-run only lists the checks and runs the offline ones.
 #
 #   sudo scripts/orin_bringup.sh BUNDLE [--dry-run] [--skip-drill] [--only-drill]
@@ -72,6 +72,23 @@ print(r.ru_utime + r.ru_stime, video, p.returncode)' "$@"
     load=$(awk -v a="$hc" -v b="$hv" -v c="$sc" -v d="$sv" 'BEGIN { printf "hevc_nvmpi %.3f vs software %.3f CPU s per s of video", a / b, c / d }')
     record hevc-decode PASS "hevc_nvmpi decoded 6 s of 1080p; $load"
   else record hevc-decode FAIL "hevc_nvmpi failed: ${hw_out:0:160}"; fi
+fi
+
+# 3b. detector: export D-FINE to ONNX and build its TensorRT engine on this Orin (engines are per-GPU, never shipped), then
+# check the runtime really picks TensorRT. Off a Jetson this is skipped: there is no engine to build and nothing to confirm.
+if ((DRY)); then record detector-engine SKIP "would export D-FINE to ONNX, build the TensorRT engine here and check the runtime picks it"
+elif [[ ! -e /etc/nv_tegra_release ]]; then record detector-engine SKIP "not a Jetson (no /etc/nv_tegra_release); engines are built on the target"
+else
+  models=${SCS_MODELS_DIR:-/srv/scs/models}; mkdir -p "$models"  # mounted at the image's models/, where DFineDetector looks
+  t0=$(date +%s)
+  if ! b=$(in_image -v "$models:/opt/scs/models" --entrypoint python "$IMAGE" -m scs.perception.detect_export dfine 2>&1); then
+    record detector-engine FAIL "engine build failed: $(tail -n 1 <<<"$b" | cut -c1-160)"
+  else
+    picked=$(in_image -v "$models:/opt/scs/models" --entrypoint python "$IMAGE" -c \
+      "from scs.perception.detect_dfine import DFineDetector; print(DFineDetector(backend='auto').backend)" 2>&1 | tail -n 1)
+    if [[ $picked == trt ]]; then record detector-engine PASS "ONNX exported, engine built in $(( $(date +%s) - t0 )) s, runtime picks TensorRT"
+    else record detector-engine FAIL "engine built but the runtime picked: ${picked:0:120}"; fi
+  fi
 fi
 
 # 4. RTSP reachability of the configured cameras (OPTIONS on the RTSP port; URLs come from the environment)

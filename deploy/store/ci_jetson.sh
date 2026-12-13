@@ -21,7 +21,7 @@ if ! build scs-site:jetson --build-arg WITH_TORCH=1; then
   exit 1
 fi
 built=$((SECONDS - t0))
-lean=""; build scs-site:jetson-notorch --build-arg WITH_TORCH=0 && lean=$(mb scs-site:jetson-notorch)
+lean=""; build scs-site:jetson-notorch --build-arg WITH_TORCH=0 --build-arg ENGINE_DEPS= && lean=$(mb scs-site:jetson-notorch)
 ff() {  # the stubs stand in for the L4T libraries a real Jetson mounts, so ffmpeg can start and list its codecs
   docker run --rm -e LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib:/opt/jetson-stubs --entrypoint ffmpeg scs-site:jetson -hide_banner "$@" 2>&1
 }
@@ -30,15 +30,16 @@ enc=$(ff -encoders | grep -E "nvmpi|libx264 " || true)
 py=$(docker run --rm --entrypoint python scs-site:jetson -c "import scs.site, sys; print(sys.version.split()[0])" 2>&1 | tail -1)
 run_py() { docker run --rm --entrypoint python scs-site:jetson -c "$1" 2>&1 | tail -1; }
 torch=$(run_py "import torch; print('torch', torch.__version__, 'imports; cuda build', torch.version.cuda, '; cuda available:', torch.cuda.is_available())")
+deps=$(run_py "import transformers, onnx, onnxruntime; print('detector deps import: onnxruntime', onnxruntime.__version__)")
 tv=$(run_py "import torchvision, torch; print('torchvision', torchvision.__version__, 'imports')")
-torch_ok=0; [[ $torch == torch*imports* && $tv == torchvision*imports* ]] && torch_ok=1
+torch_ok=0; [[ $torch == torch*imports* && $tv == torchvision*imports* && $deps == *imports* ]] && torch_ok=1
 name=$(grep -oE "hevc_nv(v4l2dec|mpi)" <<<"$dec" | head -1 || true)
 FENCE='```'
 {
   if [[ -n $name ]]; then echo "### Jetson image: PASS (builds; ffmpeg lists $name)"
   else echo "### Jetson image: FAIL (builds, but ffmpeg lists no hevc_nvmpi or hevc_nvv4l2dec)"; fi
   echo "arm64 runner ($(uname -m)), built in $built s, python $py inside."
-  echo "torch: $torch"; echo "torchvision: $tv"
+  echo "torch: $torch"; echo "torchvision: $tv"; echo "$deps"
   echo "(the arm64 runner has no GPU, so cuda available is expected to be False here; a real Orin decides that)"
   echo; echo "| image | size |"; echo "|---|---|"
   echo "| before: single stage on l4t-jetpack, python 3.11, no torch (34a43af) | 10565 MB |"

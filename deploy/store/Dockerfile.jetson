@@ -87,7 +87,9 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY configs ./configs
 ENV UV_PYTHON_INSTALL_DIR=/opt/python VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 TZ=UTC
-RUN uv pip install --python /opt/venv --no-cache -e ".[perception,upload]" \
+ARG ENGINE_DEPS="transformers onnx onnxruntime"
+# transformers + onnx export the detector and onnxruntime is its fallback backend; TensorRT's python module comes from JetPack
+RUN uv pip install --python /opt/venv --no-cache -e ".[perception,upload]" $ENGINE_DEPS \
     && python -m scs.site fetch-models  # the pinned face-blur detector (checked by sha256)
 
 ENTRYPOINT ["python", "-m", "scs.site"]
