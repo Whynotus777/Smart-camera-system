@@ -21,7 +21,7 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone  # timezone.utc: datetime.UTC needs Python 3.11
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ CHUNK = 8 * 1024 * 1024
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")  # noqa: UP017
 
 
 def file_hashes(path: Path, algos: tuple[str, ...] = ("sha256", "md5")) -> dict[str, str]:

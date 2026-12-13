@@ -9,7 +9,7 @@ x-role: &role
     args: {BASE: "${SCS_BASE:-nvcr.io/nvidia/pytorch:25.03-py3}", ENGINE_DEPS: "${SCS_ENGINE_DEPS-transformers onnx}"}
   network_mode: host
   restart: unless-stopped
-  env_file: [/etc/scs/store.env]
+  env_file: ["${SCS_ENV_FILE:-/etc/scs/store.env}"]  # SCS_ENV_FILE: a second stack on one host (the failover drill) brings its own
   volumes: ["/srv/scs:/srv/scs", "../../configs:/opt/scs/configs:ro"]  # store configs come from the host, so restore.sh needs no rebuild
   logging: {driver: local, options: {max-size: 20m, max-file: "5"}}
 

@@ -96,11 +96,38 @@ else
   else record restore-standby FAIL "restore.sh --standby failed: $(tail -1 <<<"$out")"; fi
 fi
 
-# 6. forced failover drill: the standby must take over when the primary stops answering, then hand back
+# 6. forced failover drill: the standby must take over when the primary stops answering, then hand back.
+# SCS_DRILL_STOP_CMD / SCS_DRILL_START_CMD stop and start the primary's recorder and status (an ssh command, from env, never
+# in the repo); SCS_STORE_DIR is the standby's store dir (default /srv/scs/<site_id>-standby is not assumed: set it).
+standby_state() { sudo cat "$STORE/state/standby.json" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))' 2>/dev/null; }
+wait_state() {  # wait_state WANT TIMEOUT_S
+  local t0; t0=$(date +%s)
+  until [[ $(standby_state) == "$1" ]]; do (( $(date +%s) - t0 < $2 )) || return 1; sleep 0.5; done
+}
 if ((!DRILL)); then record failover-drill SKIP "--skip-drill"
 elif ((DRY)); then record failover-drill SKIP "would stop the primary, wait for the standby to record, start it again and check the handback"
+elif [[ -z ${SCS_DRILL_STOP_CMD:-} || -z ${SCS_DRILL_START_CMD:-} || -z ${SCS_STORE_DIR:-} ]]; then
+  record failover-drill SKIP "set SCS_DRILL_STOP_CMD, SCS_DRILL_START_CMD (stop/start the primary) and SCS_STORE_DIR (the standby's store dir)"
 else
-  record failover-drill SKIP "needs the primary box: stop its stack, watch the standby's state/standby.json turn active, start it again (not automated from the standby yet)"
+  STORE=$SCS_STORE_DIR
+  if [[ $(standby_state) != watching ]]; then record failover-drill FAIL "the standby is not watching (state: $(standby_state))"
+  else
+    bash -c "$SCS_DRILL_STOP_CMD"; t0=$(date +%s.%N)
+    if ! wait_state active 90; then record failover-drill FAIL "no takeover within 90 s of stopping the primary"
+    else
+      takeover=$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')
+      sleep 20
+      bash -c "$SCS_DRILL_START_CMD"; t1=$(date +%s.%N)
+      if ! wait_state watching 90; then record failover-drill FAIL "no handback within 90 s of starting the primary"
+      else
+        handback=$(awk -v a="$t1" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')
+        budget=${SCS_DRILL_TAKEOVER_BUDGET:-25}  # down_polls 3 x poll_s 5, plus slack
+        if awk -v t="$takeover" -v b="$budget" 'BEGIN { exit !(t <= b) }'; then
+          record failover-drill PASS "takeover ${takeover}s (budget ${budget}s), handback ${handback}s"
+        else record failover-drill FAIL "takeover ${takeover}s exceeds the ${budget}s budget"; fi
+      fi
+    fi
+  fi
 fi
 
 STATE=${SCS_BRINGUP_STATE:-$REPO/state}; mkdir -p "$STATE"
