@@ -164,6 +164,8 @@ eviction line). Every uploaded clip is pulled back and every labeled face re-sco
 runs in CI. Results are in `docs/reports/store-zero-soak.md`.
 `scripts/bench_clip_export.py` times clip export per 4K clip and prints cameras per box for the auto-selected video path (NVDEC/NVENC,
 VAAPI, QSV or CPU; `privacy.blur_video_path`) next to the CPU path: run it on the GPU box.
+Face detection picks OpenCV CUDA, then ONNX Runtime CUDA (`pip install onnxruntime-gpu onnx`), else CPU
+(`privacy.blur_detector`; shown as `detector` in /api/status); the bench also checks the GPU boxes match the CPU's.
 
 ## 6. Agent handoff: tickets
 

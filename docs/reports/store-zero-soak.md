@@ -161,3 +161,36 @@ The 120 s column is the same throughput times a longer interval, not a separate 
 so the box has no headroom for the other roles beyond what the 8 cores give; GPU decode and encode should lift the ceiling by taking the
 decode and encode share (about 8 CPU-s of a clip's 42-64) off the cores, but that number is for the bench to fill in on the 5090, not
 a claim made here. Re-run: `python scripts/bench_clip_export.py --clip clip.mp4 --every 30`.
+
+## Follow-up 4: GPU face detection and CI
+
+**Detector backend.** After GPU video, YuNet is the remaining CPU cost (about 18-21 ms per 4K frame at 8 threads). `privacy.blur_detector`
+(default `auto`) now picks the backend once per clips-role process, in this order, by running one real inference on each
+(`src/scs/site/hwdetect.py`): `opencv-cuda` (`cv2.FaceDetectorYN` with `DNN_BACKEND_CUDA`/`DNN_TARGET_CUDA`), then `onnxruntime-cuda`
+(ONNX Runtime `CUDAExecutionProvider`), else the unchanged CPU detector. What is actually installable: the `opencv-python(-headless)`
+wheels this repo depends on are CPU-only (they expose the CUDA constants, but `cv2.cuda.getCudaEnabledDeviceCount()` is 0 and
+`cv2.dnn.getAvailableTargets(DNN_BACKEND_CUDA)` is empty), so `opencv-cuda` only works with a custom CUDA build of OpenCV;
+`pip install onnxruntime-gpu onnx` is the route on the 5090 box (`onnxruntime-gpu` 1.32 is on PyPI; not added to `uv.lock`, the
+backend is optional and reports why it is unavailable). The ONNX path decodes YuNet's raw outputs itself (32-px padding, stride 8/16/32
+grids, sqrt(cls x obj), NMS on integer rects as OpenCV does) and patches the model's declared 640x640 input to a free size in memory (the
+graph reshapes with -1 and resizes by scale; the file is untouched). Choice, probe errors and fallbacks are logged, written to
+`state/detector.json` and shown as `detector` in /api/status, with a `detector` alert when a GPU backend was asked for by name and is
+not in use. A GPU backend that fails to open or errors on a frame is replaced by the CPU detector for that and every later frame of the
+clip (no blank frame, no lost clip) and demoted for 10 minutes. Output is still only boxes at the same floors, so privacy rules and
+the fail-closed gate are untouched.
+
+**Verified here (no GPU on this box).** The ONNX decode against OpenCV on the CPU provider (the 5090 differs only by execution provider):
+on 29 frames of a face-dense 4K clip at two floors, 376 boxes, identical counts, max abs difference 4e-4; in the bench, 40 frames,
+287 CPU boxes, 0 missed, 0 extra, max score difference 0.0. Recall gates on the CPU path are identical before and after: photo eval
+(clean .975, ir .988, low_light .922, motion .969, h264 .975, overhead .964, wide_4k .956) and AVA video eval (hold: clean .978,
+ir .984, low_light .967, motion .986), all PASS. **Not verified:** any CUDA run, GPU speed, or FP16 differences.
+
+**On the 5090 box:** `pip install onnxruntime-gpu onnx`, then
+`python scripts/bench_clip_export.py --clip <real 4K store clip>`. It prints which detector was selected and why others were not, then
+the GPU-vs-CPU parity (exit 1 if the CPU finds a face the GPU misses at IoU >= 0.5), then s/clip and cameras per box for GPU video +
+GPU detection next to CPU + CPU. `--detector onnxruntime-cpu` runs the same parity on any box.
+
+**CI.** The PR's smoke job was running and passing (ruff, mypy, pytest, soak `--smoke`); the only red step was `secret scan`: gitleaks
+flagged three fake `rtsp://scs:pw@127.0.0.1` URLs in `tests/site/test_site_camconfig.py` (history cannot be rewritten, so the file
+joins the `rtsp-url-credentials` path allowlist in `.gitleaks.toml` like the other test fixtures). Run 49068912743 on 66ed340 is green
+end to end.
