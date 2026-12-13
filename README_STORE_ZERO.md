@@ -162,6 +162,8 @@ health on a real stream, the status endpoints, the budget, the CLI, and deploy f
 throttled uplink, the fleet monitor, and faults (uplink black-holed mid-upload, RTSP restart, disk past the
 eviction line). Every uploaded clip is pulled back and every labeled face re-scored. `--smoke` (720p, ~3 min)
 runs in CI. Results are in `docs/reports/store-zero-soak.md`.
+`scripts/bench_clip_export.py` times clip export per 4K clip and prints cameras per box for the auto-selected video path (NVDEC/NVENC,
+VAAPI, QSV or CPU; `privacy.blur_video_path`) next to the CPU path: run it on the GPU box.
 
 ## 6. Agent handoff: tickets
 

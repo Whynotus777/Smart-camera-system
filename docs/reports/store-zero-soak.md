@@ -131,3 +131,33 @@ Eviction scenario on the rig (2 cameras, uplink black-holed, 2 clips waiting, ba
 clips still needed"); `state/evicted.jsonl` held 2 `clip_not_uploaded` and 3 `footage_for_pending_clip` lines; accounting of all 6 manifest
 clips against bucket, disk and ledger: 0 silently lost. The 2 clips and the footage of 3 not-yet-cut clips were genuinely lost (ledgered).
 Run it with `scripts/soak_store.py run --phases "" --fault-seconds 0 --evict`.
+
+## Follow-up 3: hardware video path and capacity
+
+Clip export now picks its video path once per clips-role process (`privacy.blur_video_path`, default `auto`): it opens, in turn, NVIDIA
+(`-hwaccel cuda` decode, `h264_nvenc` encode), VAAPI (`h264_vaapi` on /dev/dri/renderD128) and QSV (`h264_qsv`) with a real 4K ffmpeg
+run per stage and takes the first vendor with a working stage; otherwise CPU (libx264, unchanged, output byte-identical to before).
+The choice, every probe error and any fallback are logged, written to `state/video.json` and shown as `video` in /api/status; a GPU that
+was asked for by name but is not in use raises a `video` alert. Frames still cross to the CPU between decode and encode, because YuNet and
+pixelation run there, so the blur and the manifest gate see the same pixels. If a hardware stage fails on a clip (encoder does not open,
+dies mid-clip, exits early with a short file: output length is now checked), the clip is redone from its first frame on the CPU path with a
+fresh blurrer; only once that succeeds is the hardware path demoted to CPU for 10 minutes, then probed again. The detector stays on the
+CPU; this removes decode and encode from it, not detection.
+
+This box has no GPU, so only the selection, the probe errors ("Cannot load libcuda.so.1", "No VA display found") and the fallbacks were run
+here (unit tests include an encoder that dies after three frames and one that never opens); the hardware flags themselves parse in this
+ffmpeg 7.1 build but have not run a frame on a GPU. First thing to do on the RTX 5090 box:
+`python scripts/bench_clip_export.py --clip <a real 4K store clip>` (it prints the probe result, then CPU and the selected path side by side).
+
+Capacity: cameras per box = clips per second the box sustains with all workers busy x seconds between clips per camera. Measured today
+(8 cores, CPU path, 4 workers, 6 clips each; box shared with other jobs at load 3-4):
+
+| Clip | s/clip, 1 worker | s/clip, 4 workers | CPU-s per clip | cores busy | cameras at 1 clip / 30 s | at 1 clip / 120 s |
+|---|---|---|---|---|---|---|
+| Face-dense (AVA letterboxed, worst case) | 17.6 | 9.6 | 64 | 6.7 | 3 | 12 |
+| Synthetic 4K, no faces (floor) | 6.6 | 5.9 | 42 | 7.0 | 5 | 20 |
+
+The 120 s column is the same throughput times a longer interval, not a separate measurement. Both rows are CPU-bound (6.7-7.0 of 8 cores),
+so the box has no headroom for the other roles beyond what the 8 cores give; GPU decode and encode should lift the ceiling by taking the
+decode and encode share (about 8 CPU-s of a clip's 42-64) off the cores, but that number is for the bench to fill in on the 5090, not
+a claim made here. Re-run: `python scripts/bench_clip_export.py --clip clip.mp4 --every 30`.
