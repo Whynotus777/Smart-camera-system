@@ -18,7 +18,7 @@ now() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
 compose() {  # compose PROJECT ENV_FILE [args...]: one stack per project, each with its own env file (SCS_STORE)
   local project=$1 env_file=$2; shift 2
-  sudo env SCS_BASE="$SCS_BASE" SCS_ENGINE_DEPS="$SCS_ENGINE_DEPS" SCS_ENV_FILE="$env_file" \
+  sudo env SCS_BASE="$SCS_BASE" SCS_ENGINE_DEPS="$SCS_ENGINE_DEPS" SCS_ENV_FILE="$env_file" SCS_STORE="$(sed -n "s/^SCS_STORE=//p" "$env_file")" \
     docker compose -p "$project" -f "$REPO/deploy/store/compose.yaml" "$@"
 }
 state() { sudo cat /srv/scs-standby/ci-store/state/standby.json 2>/dev/null || echo '{}'; }
