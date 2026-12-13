@@ -40,8 +40,8 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python
 RUN apt-get update && apt-get install -y -q --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN uv venv --python 3.12 /opt/venv
 RUN if [ "$WITH_TORCH" = 1 ]; then \
-        curl -fsSL "$TORCH_WHEEL" -o /tmp/torch.whl && echo "$TORCH_SHA256  /tmp/torch.whl" | sha256sum -c - \
-        && uv pip install --python /opt/venv --no-cache /tmp/torch.whl && rm -f /tmp/torch.whl; \
+        curl -fsSL "$TORCH_WHEEL" -o /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl && echo "$TORCH_SHA256  /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl" | sha256sum -c - \
+        && uv pip install --python /opt/venv --no-cache /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl; \
     fi
 
 FROM ${RUNTIME_BASE}
