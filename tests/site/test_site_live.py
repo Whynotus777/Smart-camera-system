@@ -17,8 +17,12 @@ BOX = (0.25 * W, 0.2 * H, 0.45 * W, 0.95 * H)  # a shopper standing at shelf s1
 class FakeDetector:
     model_id = "fake-det"
 
+    def __init__(self, present: tuple[float, float] = (0.0, 1e9)) -> None:
+        self.present = present  # the shopper is seen only inside this time window
+
     def detect(self, batch: list) -> list[list[Detection]]:
-        return [[Detection(frame=r, bbox=BOX, score=0.95)] for r, _ in batch]
+        lo, hi = self.present
+        return [[Detection(frame=r, bbox=BOX, score=0.95)] if lo <= r.ts < hi else [] for r, _ in batch]
 
 
 class FakeEstimator:
@@ -57,8 +61,10 @@ def feed(svc: LiveService, t0: float, t1: float, fps: float = 15.0, epoch: int =
 def test_pickup_candidate_becomes_event_with_clip_job(cfg: StoreConfig, tmp_path):
     log = EventLog(tmp_path / "e.sqlite")
     svc, est = service(cfg, log)
+    svc.detector = FakeDetector((0.9, 2.1))  # a zone needs clear views from before and after the reach
     analysed = feed(svc, 0.0, 4.0)
     assert abs(analysed - 40) <= 1  # 15 fps camera throttled to detect_fps = 10 for 4 s
+    svc.flush()  # the before/after classification runs on a worker thread: collect what is still in flight
     rows = log.db.execute("SELECT type, zone_id FROM events WHERE type='shelf_interaction'").fetchall()
     assert rows == [("shelf_interaction", "s1")]
     (job,) = log.due_clips(1e9)
@@ -68,7 +74,7 @@ def test_pickup_candidate_becomes_event_with_clip_job(cfg: StoreConfig, tmp_path
     snap = svc.snapshot()
     assert snap["cameras"]["cam01"]["analysed"] == analysed and snap["detector"] == "fake-det"
     stored = log.people_between("cam01", 0.0, 4.0)  # one row per analysed frame, for the clip blur to reuse
-    assert len(stored) == analysed and stored[0][3] == [list(BOX)]
+    assert len(stored) == analysed and [list(BOX)] in [row[3] for row in stored]
 
 
 def test_reconnect_flushes_open_reach_and_restarts_tracks(cfg: StoreConfig, tmp_path):
