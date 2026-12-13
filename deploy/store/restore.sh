@@ -85,7 +85,7 @@ retry() {  # a registry or base-image pull that fails once is usually a blip: th
 have_image() { ((DRY)) && return 1; docker image inspect "$IMAGE" >/dev/null 2>&1; }
 say "image $IMAGE"
 if have_image; then say "already present"
-elif [[ -f $B/scs-site.tar ]]; then run docker load -i "$B/scs-site.tar"
+elif [[ -f $B/scs-site.tar ]]; then run retry docker load -i "$B/scs-site.tar"
 else run retry "${COMPOSE[@]}" build; fi
 lap image
 
