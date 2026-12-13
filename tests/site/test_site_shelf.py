@@ -14,19 +14,19 @@ from scs.contracts import Event, EventType
 from scs.site.config import Hours, StoreConfig, StoreZone, check
 from scs.site.eventlog import EventLog
 from scs.site.metrics import render
-from scs.site.shelf import SHELF_SCHEMA, ShelfChange, align, classify
+from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, ShelfChange, align, classify
 from scs.site.shelf_eval import ZONES, evaluate, sprite
 
-# Measured on seed 7 (60 reaches per view, 640x360) and set just under it. The overhead gates are the honest
-# ones: the box + motion path barely finds overhead reaches (its hand proxy is weak top-down), so its recall
-# floors are low on purpose and only stop it getting worse.
+# Measured on seed 7 (60 reaches per view, 640x360) and set just under it. The overhead box + motion path
+# barely finds overhead reaches (it needs a top-down hand detector), so its recall floors are low on purpose
+# and only stop it getting worse.
 GATES = {
     "front": {
         "pose": {"pickup": (0.9, 0.9), "put_back": (0.9, 0.9), "touch": (0.9, 0.9)},
-        "motion": {"pickup": (0.9, 0.85), "put_back": (0.9, 0.9), "touch": (0.8, 0.5)},
+        "motion": {"pickup": (0.9, 0.9), "put_back": (0.9, 0.9), "touch": (0.85, 0.75)},
     },
     "overhead": {
-        "pose": {"pickup": (0.8, 0.9), "put_back": (0.9, 0.9), "touch": (0.9, 0.7)},
+        "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
         "motion": {"pickup": (0.6, 0.15), "put_back": (0.6, 0.1), "touch": (0.9, 0.1)},
     },
 }
@@ -190,3 +190,51 @@ def test_opening_hours_default_to_24_7_and_wrap_midnight() -> None:
     day, night = Hours(open="08:00", close="23:00"), Hours(open="22:00", close="06:00")
     assert day.is_open(8, 0) and not day.is_open(23, 0) and not day.is_open(3, 0)
     assert night.is_open(23, 0) and night.is_open(5, 59) and not night.is_open(12, 0)
+
+
+def reach_event(zone: str) -> Event:
+    return Event(
+        event_id="e1",
+        type=EventType.SHELF_INTERACTION,
+        camera_id="cam",
+        ts=1.0,
+        track_id=7,
+        zone_id=zone,
+        confidence=0.9,
+        source="t",
+        data={"t_end": 2.0},
+    )
+
+
+def test_glare_and_a_lighting_step_alone_are_not_a_moved_product() -> None:
+    before = shelf([True, True, False, True, True, True])
+    yy, xx = np.mgrid[0:80, 0:300]
+    glare = 60 * np.exp(-((xx - 150) ** 2 + (yy - 40) ** 2) / (2 * 22.0**2))[..., None]
+    lit = np.clip(before.astype(np.float32) * 1.1 + glare, 0, 255).astype(np.uint8)
+    assert classify(before, lit)[0] == "touch"
+
+
+def test_a_reach_waits_for_the_zone_to_clear_of_people_and_is_dropped_if_it_never_does() -> None:
+    z = ZONES[0]
+    img = np.full((360, 640, 3), 228, np.uint8)
+    for stays, expect in ((8, 1), (MAX_WAIT + 10, 0)):
+        change = ShelfChange("store-x", "cam", ZONES)
+        for _ in range(6):
+            change.update(img, set(), [])
+        change.update(img, {z.id}, [reach_event(z.id)])
+        out = []
+        for _ in range(stays):  # a shopper's shoulders keep covering the zone
+            out += change.update(img, set(), [], occluded={z.id})
+        for _ in range(6):
+            out += change.update(img, set(), [])
+        assert len(out) == expect and change.dropped == 1 - expect
+
+
+def test_a_reach_with_no_clean_view_from_before_it_is_dropped_not_guessed() -> None:
+    z = ZONES[0]
+    img = np.full((360, 640, 3), 228, np.uint8)
+    change = ShelfChange("store-x", "cam", ZONES)
+    out = change.update(img, {z.id}, [reach_event(z.id)])  # the zone was never seen quiet
+    for _ in range(6):
+        out += change.update(img, set(), [])
+    assert out == [] and change.dropped == 1

@@ -34,7 +34,7 @@ from scs.perception.pose_smooth import LivePoseSmoother
 from scs.site.config import StoreCamera, StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.interaction import ShelfInteractionDetector, ZoneDwell
-from scs.site.shelf import MotionInteractionDetector, ShelfChange
+from scs.site.shelf import MotionInteractionDetector, ShelfChange, covered_zones
 
 COUNTERS = ("analysed", "detections", "poses", "events")
 
@@ -116,7 +116,8 @@ class LiveService:
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
             closed = st.shelf.update(ref, poses, tracks)
-            events += st.change.update(img, {zid for (_, zid) in st.shelf.visits}, closed)
+            events += st.change.update(img, {zid for (_, zid) in st.shelf.visits}, closed,
+                                       covered_zones(st.cam.zones, tracks, ref))
         self.commit(events)
         return events
 

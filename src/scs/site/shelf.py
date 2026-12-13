@@ -6,7 +6,7 @@ hand. Events carry the versioned scs.site.shelf_event schema."""
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from typing import Literal
@@ -28,6 +28,9 @@ TOUCH_MAX = 0.012  # changed share of the zone below which nothing was moved
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
+STRUCTURE_LEVEL = 20.0  # smeared gradient change a changed pixel needs nearby: brighter alone is not moved
+MAX_WAIT = 30  # frames a reach waits for its zone to clear of people before it is dropped, never guessed
+OCCLUDED_SHARE = 0.05  # share of a zone a person box must cover to count as blocking its view
 REACH = 8  # px of camera nudge the alignment searches either way
 
 
@@ -93,6 +96,14 @@ def _cost(a: np.ndarray, b: np.ndarray, dx: int, dy: int, r: int) -> float:
     return float(cv2.absdiff(a[r : h - r, r : w - r], b[r + dy : h - r + dy, r + dx : w - r + dx]).mean())
 
 
+def _edge_energy(g: np.ndarray) -> np.ndarray:
+    """Gradient magnitude smeared over about a product width, so interiors of a product count as structure."""
+    import cv2
+
+    mag = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
+    return np.asarray(cv2.blur(mag, (15, 15)), np.float32)
+
+
 def align(g0: np.ndarray, g1: np.ndarray, reach: int = REACH) -> tuple[int, int]:
     """The integer shift (dx, dy) within +/- reach px that best maps g1 onto g0: a search at quarter scale,
     then a +/- 2 px refinement at full scale (phase correlation drifts on rows of near-identical products)."""
@@ -132,9 +143,13 @@ def classify(
         inner = (slice(margin, -margin), slice(margin, -margin))
         before, after, g0, g1 = before[inner], after[inner], g0[inner], g1[inner]
     inside = mask if mask is not None else np.ones(g0.shape, bool)
+    # glare and lighting steps shift brightness smoothly and leave edges alone; a moved product changes both
+    rebuilt = np.abs(_edge_energy(g1) - _edge_energy(g0)) > STRUCTURE_LEVEL
     changed_px = (
         cv2.morphologyEx(
-            (np.abs(g1 - g0) > DIFF_LEVEL).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)
+            ((np.abs(g1 - g0) > DIFF_LEVEL) & rebuilt).astype(np.uint8),
+            cv2.MORPH_OPEN,
+            np.ones((3, 3), np.uint8),
         ).astype(bool)
         & inside
     )
@@ -151,6 +166,7 @@ def classify(
 class _Pending:
     event: Event
     quiet: int = 0
+    waited: int = 0  # frames spent waiting for the zone to clear of people
 
 
 @dataclass
@@ -167,14 +183,22 @@ class ShelfChange:
     pending: list[_Pending] = field(default_factory=list)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
     running: list[Future[Event]] = field(default_factory=list)
+    dropped: int = 0  # reaches whose zone never cleared: no event was recorded
 
-    def update(self, img: np.ndarray, busy: set[str], closed: Sequence[Event]) -> list[Event]:
+    def update(
+        self, img: np.ndarray, busy: set[str], closed: Sequence[Event], occluded: Collection[str] = ()
+    ) -> list[Event]:
+        """occluded: zones under a person box right now. They are never sampled as quiet, and a closed reach
+        waits (up to MAX_WAIT frames, then is dropped: no event rather than a guess) until its zone clears."""
         by_id = {z.id: z for z in self.zones}
+        busy = busy | set(occluded)
         for zid in busy:
-            if zid in self.quiet and zid not in self.before:
+            if self.quiet.get(zid) and zid not in self.before:
                 self.before[zid] = self.quiet[zid][0]
         for z in self.zones:
-            if z.id not in busy and not any(p.event.zone_id == z.id for p in self.pending):
+            if z.id in busy or any(p.event.zone_id == z.id for p in self.pending):
+                self.quiet.pop(z.id, None)  # whatever happens while people are there makes old crops stale
+            else:
                 self.quiet.setdefault(z.id, deque(maxlen=LEAD_FRAMES)).append(crop(img, z, MARGIN))
         self.pending += [_Pending(e) for e in closed if e.zone_id in by_id]
         for zid in [
@@ -186,6 +210,12 @@ class ShelfChange:
         for p in self.pending:
             zid = p.event.zone_id or ""
             p.quiet = 0 if zid in busy else p.quiet + 1
+            p.waited += zid in busy
+            if p.waited > MAX_WAIT:
+                self.dropped += 1
+                if not any(q is not p and q.event.zone_id == zid for q in self.pending):
+                    self.before.pop(zid, None)
+                continue
             if p.quiet < SETTLE_FRAMES:
                 keep.append(p)
                 continue
@@ -193,7 +223,11 @@ class ShelfChange:
                 before = self.before.pop(zid, None)
             else:
                 before = self.before.get(zid)
-            job = (p.event, by_id[zid], before, crop(img, by_id[zid], MARGIN), zone_mask(by_id[zid], w, h))
+            after = crop(img, by_id[zid], MARGIN)
+            if before is None or before.shape != after.shape:  # no clean view from before the reach: no event
+                self.dropped += 1
+                continue
+            job = (p.event, by_id[zid], before, after, zone_mask(by_id[zid], w, h))
             if self.pool is None:
                 out.append(self._finish(*job))
             else:
@@ -204,12 +238,9 @@ class ShelfChange:
         return out
 
     def _finish(
-        self, e: Event, z: StoreZone, before: np.ndarray | None, after: np.ndarray, mask: np.ndarray
+        self, e: Event, z: StoreZone, before: np.ndarray, after: np.ndarray, mask: np.ndarray
     ) -> Event:
-        if before is None or before.shape != after.shape:  # no quiet view before the reach: unknown change
-            action, conf, changed = "touch", 0.0, 0.0
-        else:
-            action, conf, changed = classify(before, after, mask, MARGIN)
+        action, conf, changed = classify(before, after, mask, MARGIN)
         shelf = ShelfEvent(
             store=self.store,
             camera=self.camera,
@@ -243,6 +274,22 @@ class ShelfChange:
         self.pending.clear()
         self.before.clear()
         return out
+
+
+def covered_zones(zones: Sequence[StoreZone], tracks: Sequence[Track], frame: FrameRef) -> set[str]:
+    """Zones with at least OCCLUDED_SHARE of their area under a live person box (the body hides the shelf)."""
+    boxes = [normalize_bbox(t.bbox, frame) for t in tracks if t.state != "lost"]
+    out = set()
+    for z in zones:
+        r = _rect(z)
+        area = max(1e-9, (r[2] - r[0]) * (r[3] - r[1]))
+        if any(
+            max(0.0, min(b[2], r[2]) - max(b[0], r[0])) * max(0.0, min(b[3], r[3]) - max(b[1], r[1])) / area
+            >= OCCLUDED_SHARE
+            for b in boxes
+        ):
+            out.add(z.id)
+    return out
 
 
 def _rect(z: StoreZone) -> tuple[float, float, float, float]:
@@ -285,6 +332,7 @@ class MotionInteractionDetector:
         self.prev: dict[str, np.ndarray] = {}
         self.prev_frame: np.ndarray | None = None
         self.hand: dict[int | None, tuple[float, float]] = {}  # last hand proxy per anonymous track
+        self.boxes: dict[int | None, deque[tuple[float, float, float, float]]] = {}
         self.owner: dict[int | None, str] = {}  # the zone each track is reaching into
         self.covered: set[str] = set()
         self.reach = {z.id: _Reach() for z in self.zones}
@@ -313,7 +361,13 @@ class MotionInteractionDetector:
             if len(xs) < 3:
                 continue
             xs, ys = (xs + int(x0 * w)) / w, (ys + int(y0 * h)) / h
-            d = np.hypot(xs - (x0 + x1) / 2, ys - (y0 + y1) / 2)
+            seen = self.boxes.setdefault(t.track_id, deque(maxlen=30))
+            seen.append((x0, y0, x1, y1))
+            rx0, ry0, rx1, ry1 = min(seen, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))  # the body at rest
+            out_of_body = (xs < rx0) | (xs > rx1) | (ys < ry0) | (ys > ry1)
+            if out_of_body.sum() >= 3:  # an arm reaching out of the resting box: its far end is the hand
+                xs, ys = xs[out_of_body], ys[out_of_body]
+            d = np.hypot(xs - (rx0 + rx1) / 2, ys - (ry0 + ry1) / 2)
             far = d >= np.quantile(d, 0.9)
             self.hand[t.track_id] = (float(xs[far].mean()), float(ys[far].mean()))
 
