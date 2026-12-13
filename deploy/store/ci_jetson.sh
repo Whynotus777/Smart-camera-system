@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
-# Builds the Jetson image on an arm64 CI host, lists the ffmpeg decoders inside it and writes a plain verdict to the
-# job summary: it proves the build and what ffmpeg offers, never that hardware decode works (that needs a Jetson).
+# Builds the Jetson image on an arm64 CI host, lists the ffmpeg decoders inside it and writes a PASS or FAIL line to the
+# job summary: it proves the build and which decoder name ffmpeg offers, never that hardware decode works (needs a Jetson).
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 t0=$SECONDS
-if ! docker build -f "$REPO/deploy/store/Dockerfile.jetson" -t scs-site:jetson "$REPO"; then
-  printf '### Jetson image: build FAILED after %s s\nSee the job log. Nothing was verified.\n' "$((SECONDS - t0))" | tee -a "$SUMMARY"
+built=""
+for n in 1 2 3; do  # the NGC base image and GitHub clones blip: three tries, 5 s then 20 s apart (layers are cached)
+  docker build -f "$REPO/deploy/store/Dockerfile.jetson" -t scs-site:jetson "$REPO" && built=$((SECONDS - t0)) && break
+  [[ $n -lt 3 ]] && sleep $((5 * 4 ** (n - 1)))
+done
+if [[ -z $built ]]; then
+  printf '### Jetson image: FAIL (build failed after %s s)\nSee the job log. Nothing was verified.\n' "$((SECONDS - t0))" | tee -a "$SUMMARY"
   exit 1
 fi
-built=$((SECONDS - t0))
-dec=$(docker run --rm --entrypoint ffmpeg scs-site:jetson -hide_banner -decoders 2>&1 | grep -E "nvv4l2|nvmpi|hevc " || true)
-enc=$(docker run --rm --entrypoint ffmpeg scs-site:jetson -hide_banner -encoders 2>&1 | grep -E "nvmpi|libx264 " || true)
+ff() { docker run --rm --entrypoint ffmpeg scs-site:jetson -hide_banner "$@" 2>&1; }
+dec=$(ff -decoders | grep -E "nvv4l2|nvmpi|hevc " || true)
+enc=$(ff -encoders | grep -E "nvmpi|libx264 " || true)
 py=$(docker run --rm --entrypoint python scs-site:jetson -c "import scs.site, sys; print(sys.version.split()[0])" 2>&1 | tail -1)
 size=$(docker image inspect scs-site:jetson --format '{{.Size}}' | awk '{printf "%.0f", $1 / 1e6}')
+name=$(grep -oE "hevc_nv(v4l2dec|mpi)" <<<"$dec" | head -1 || true)
+FENCE='```'
 {
-  echo "### Jetson image (arm64, $(uname -m) runner)"
-  echo "Built in $built s, $size MB, python $py inside."
-  echo; echo "ffmpeg decoders in the image:"; echo '```'; echo "$dec"; echo '```'
-  echo "ffmpeg encoders in the image:"; echo '```'; echo "$enc"; echo '```'
-  if grep -q hevc_nvv4l2dec <<<"$dec"; then echo "**hevc_nvv4l2dec is listed.**"
-  elif grep -q hevc_nvmpi <<<"$dec"; then echo "**hevc_nvv4l2dec is NOT in this build; the jetson-ffmpeg decoder is hevc_nvmpi.**"
-  else echo "**Neither hevc_nvv4l2dec nor hevc_nvmpi is listed.**"; fi
-  echo "Listing a decoder is not decoding: running it needs a Jetson (\`--runtime nvidia\` mounts the real L4T libraries). Not tested here."
+  if [[ -n $name ]]; then echo "### Jetson image: PASS (builds; ffmpeg lists $name)"
+  else echo "### Jetson image: FAIL (builds, but ffmpeg lists no hevc_nvmpi or hevc_nvv4l2dec)"; fi
+  echo "arm64 runner ($(uname -m)), built in $built s, $size MB, python $py inside."
+  echo; echo "ffmpeg decoders in the image:"; echo "$FENCE"; echo "$dec"; echo "$FENCE"
+  echo "ffmpeg encoders in the image:"; echo "$FENCE"; echo "$enc"; echo "$FENCE"
+  echo "PASS means the build works and the decoder is compiled in. It does not mean decoding works: that needs a Jetson (run with --runtime nvidia). Not tested here."
 } | tee -a "$SUMMARY"
+[[ -n $name ]]

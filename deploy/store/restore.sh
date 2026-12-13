@@ -77,11 +77,16 @@ lap config
 export SCS_STORE=$NAME
 COMPOSE=(docker compose -f "$REPO/deploy/store/compose.yaml")
 IMAGE=scs-site:${SCS_TAG:-latest}
+retry() {  # a registry or base-image pull that fails once is usually a blip: three tries, 5 s then 20 s apart
+  local n
+  for n in 1 2 3; do "$@" && return 0; ((n < 3)) && { say "attempt $n failed; retrying"; sleep $((5 * 4 ** (n - 1))); }; done
+  return 1
+}
 have_image() { ((DRY)) && return 1; docker image inspect "$IMAGE" >/dev/null 2>&1; }
 say "image $IMAGE"
 if have_image; then say "already present"
 elif [[ -f $B/scs-site.tar ]]; then run docker load -i "$B/scs-site.tar"
-else run "${COMPOSE[@]}" build; fi
+else run retry "${COMPOSE[@]}" build; fi
 lap image
 
 say "validating $NAME.yaml, then starting"

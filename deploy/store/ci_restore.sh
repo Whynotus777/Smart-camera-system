@@ -67,7 +67,11 @@ fi
 sleep 3
 
 echo "building the image once, only to bundle it as scs-site.tar"
-t0=$(now); asroot docker compose -f "$REPO/deploy/store/compose.yaml" build >/dev/null
+t0=$(now)
+for n in 1 2 3; do  # Docker Hub blips: three tries, 5 s then 20 s apart
+  asroot docker compose -f "$REPO/deploy/store/compose.yaml" build >/dev/null && break
+  [[ $n -lt 3 ]] || exit 1; sleep $((5 * 4 ** (n - 1)))
+done
 BUILD_S=$(since "$t0")
 sudo docker save scs-site:latest -o "$W/bundle/scs-site.tar"; sudo chown "$USER" "$W/bundle/scs-site.tar"
 TAR_MB=$(( $(stat -c %s "$W/bundle/scs-site.tar") / 1000000 ))

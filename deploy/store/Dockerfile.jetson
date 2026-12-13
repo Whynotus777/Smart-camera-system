@@ -16,6 +16,8 @@ RUN git clone --depth=1 -b release/7.1 https://github.com/FFmpeg/FFmpeg.git /src
     && export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig \
     && pkg-config --cflags --libs nvmpi \
     && cd /src/ffmpeg && ./configure --prefix=/opt/ffmpeg --enable-gpl --enable-libx264 --enable-libx265 --enable-nvmpi \
+        --extra-ldflags=-L/usr/local/lib --extra-libs=-lstdc++ \
+        || { tail -60 ffbuild/config.log; exit 1; } \
     && make -j"$(nproc)" install
 
 FROM ${BASE}
