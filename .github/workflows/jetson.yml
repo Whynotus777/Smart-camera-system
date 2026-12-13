@@ -3,9 +3,8 @@ on:
   pull_request:
     paths: ["deploy/store/Dockerfile.jetson", "deploy/store/ci_jetson.sh", ".github/workflows/jetson.yml"]
 jobs:
-  image:  # arm64 build of the Jetson image; flaky by nature (NGC base, ffmpeg source build), so never blocks a merge
+  image:  # arm64 build of the Jetson image; flaky by nature (NGC base, ffmpeg source build)
     runs-on: ubuntu-24.04-arm
-    continue-on-error: true
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

@@ -30,13 +30,13 @@ enc=$(ff -encoders | grep -E "nvmpi|libx264 " || true)
 py=$(docker run --rm --entrypoint python scs-site:jetson -c "import scs.site, sys; print(sys.version.split()[0])" 2>&1 | tail -1)
 run_py() { docker run --rm --entrypoint python scs-site:jetson -c "$1" 2>&1 | tail -1; }
 torch=$(run_py "import torch; print('torch', torch.__version__, 'imports; cuda build', torch.version.cuda, '; cuda available:', torch.cuda.is_available())")
-deps=$(run_py "import transformers, onnx, onnxruntime, pynvml; print('detector deps import: onnxruntime', onnxruntime.__version__)")
+deps=$(run_py "import transformers, onnx, onnxruntime, pynvml; print('detector deps import ok: onnxruntime', onnxruntime.__version__)")
 trt=$(docker run --rm -e LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib:/usr/local/cuda/lib64:/opt/jetson-stubs --entrypoint python scs-site:jetson -c "import tensorrt; print('tensorrt', tensorrt.__version__, 'imports')" 2>&1 | tail -1)
 lean_trt=$(docker run --rm --entrypoint python scs-site:jetson-notorch -c "import tensorrt" 2>&1 | tail -1)
 selfcheck=$("$REPO/scripts/orin_selfcheck.sh" --dry-run --out /tmp/orin_selfcheck.json 2>&1); selfcheck_rc=$?
 selfcheck_ok=0; [[ $selfcheck_rc == 0 ]] && grep -q "no-stubs *PASS" <<<"$selfcheck" && selfcheck_ok=1
 tv=$(run_py "import torchvision, torch; print('torchvision', torchvision.__version__, 'imports')")
-torch_ok=0; [[ $torch == torch*imports* && $tv == torchvision*imports* && $deps == *imports* && $trt == tensorrt*imports* && $selfcheck_ok == 1 && $lean_trt == *ModuleNotFoundError* ]] && torch_ok=1
+torch_ok=0; [[ $torch == torch*imports* && $tv == torchvision*imports* && $deps == *"deps import ok"* && $deps != *Error* && $trt == tensorrt*imports* && $selfcheck_ok == 1 && $lean_trt == *ModuleNotFoundError* ]] && torch_ok=1
 report=$(python3 "$REPO/deploy/store/image_report.py" "$REPO/deploy/store/image_baseline.json" \
   with-torch=scs-site:jetson standby=scs-site:jetson-notorch 2>&1); size_rc=$?  # fails past 2% from the recorded baseline
 name=$(grep -oE "hevc_nv(v4l2dec|mpi)" <<<"$dec" | head -1 || true)
