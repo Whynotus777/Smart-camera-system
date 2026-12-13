@@ -42,7 +42,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  detector-parity:  # D-FINE exported to ONNX must match PyTorch on CPU (the TensorRT build starts from that ONNX file)
+  torch-cpu:  # the tests that need torch (pose crops, detector ONNX-vs-torch parity) and the benchmark dry run, on CPU torch
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,5 +52,6 @@ jobs:
         with:
           path: ~/.cache/huggingface
           key: hf-dfine-${{ hashFiles('src/scs/perception/detect_dfine.py') }}
-      - run: uv run --no-sync pytest -m data tests/perception/test_detect_onnx_parity.py -s
+      - run: uv run --no-sync pytest -m "not gpu" tests/perception -s
+      - run: bash -n scripts/*.sh deploy/store/*.sh  # the shell entry points at least parse
       - run: uv run --no-sync scripts/gpu_bench.sh --dry-run --out gpu_bench.json && cat gpu_bench.json  # CPU dry run of the one-command GPU benchmark

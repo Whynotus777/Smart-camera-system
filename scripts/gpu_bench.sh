@@ -6,7 +6,8 @@
 #   scripts/gpu_bench.sh [--clip CLIP] [--out FILE] [--batch N] [--iters N]
 #   scripts/gpu_bench.sh --dry-run [--out FILE]
 #
-# Needs the detector extras: torch, transformers, onnx, onnxruntime (and tensorrt on the GPU). SCS_PYTHON picks the
+# Needs the detector extras: torch, transformers, onnx, onnxruntime (and tensorrt and nvidia-ml-py on the GPU,
+# the latter for peak GPU memory; without it memory comes from cudaMemGetInfo). SCS_PYTHON picks the
 # interpreter (default: python3). It is separate from scripts/bench_clip_export.py, which benchmarks clip export
 # (blur and encoding), not the detector.
 set -euo pipefail
