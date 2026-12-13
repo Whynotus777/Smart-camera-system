@@ -353,7 +353,8 @@ def hand_detector() -> HandDetector:
 def run(
     path: str, frames: list, cfg: Interaction, zones: list[StoreZone] = ZONES
 ) -> tuple[list[Event], float]:
-    """Events from one reach path over the frames, and the analysis cost in ms per frame."""
+    """Events from one reach path over the frames, and the analysis cost in ms per frame of this thread's CPU
+    time (thread_time), which other processes on the machine cannot inflate the way wall-clock time is."""
     pose_det = ShelfInteractionDetector("cam", zones, cfg)
     motion = MotionInteractionDetector(
         "cam", zones, cfg, hands=hand_detector() if path == "motion_hand" else None
@@ -364,7 +365,7 @@ def run(
     for k, (ts, img, box, kps) in enumerate(frames):
         ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=ts, width=W, height=H)
         tracks = [Track(frame=ref, track_id=1, bbox=box, score=0.9)] if box else []
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         if path == "pose":
             poses = [Pose(frame=ref, track_id=1, keypoints=kps, model_id="synthetic")] if box else []
             closed = pose_det.update(ref, poses, tracks)
@@ -373,7 +374,7 @@ def run(
             closed = motion.update(ref, img, tracks)
             busy = motion.busy
         out += change.update(img, busy, closed, covered_zones(zones, tracks, ref) if path == "pose" else ())
-        spent += time.perf_counter() - t0
+        spent += time.thread_time() - t0
     return out, 1000 * spent / max(1, len(frames))
 
 
