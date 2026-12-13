@@ -30,11 +30,7 @@ GATES = {
     "overhead": {
         "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
         "motion": {"pickup": (0.9, 0.6), "put_back": (0.9, 0.6), "touch": (0.9, 0.8)},
-        "motion_hand": {
-            "pickup": (0.9, 0.2),
-            "put_back": (0.9, 0.2),
-            "touch": (0.9, 0.2),
-        },  # see MOTION_HAND_NOTE
+        "motion_hand": {"pickup": (0.9, 0.8), "put_back": (0.9, 0.7), "touch": (0.9, 0.8)},
     },
     "overhead_linger": {  # shopper stays over the shelf 0-2 s after the reach
         "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
