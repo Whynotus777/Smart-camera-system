@@ -1,5 +1,5 @@
-"""Fleet monitor: an unplugged camera alerts only after 5 min, once, and resolves; full disks alert at once;
-unreachable stores alert; restarts neither re-page nor forget."""
+"""Fleet monitor: an unplugged camera alerts only after a minute, once, and resolves; full disks alert at
+once; unreachable stores alert; restarts neither re-page nor forget."""
 
 from __future__ import annotations
 
@@ -44,13 +44,13 @@ def test_a_failing_upload_pages_after_down_after_s(cfg: StoreConfig, tmp_path: P
                           {"ts": time.time(), "failed": 1, "error": "e", "last_ok_ts": None})
         mon, t0 = Monitor(fleet(tmp_path, f"http://127.0.0.1:{srv.server_port}")), time.time()
         assert mon.step(t0) == []
-        (alert,) = mon.step(t0 + 300)
+        (alert,) = mon.step(t0 + 60)
         assert alert["key"] == "upload" and "upload failing" in alert["text"]
     finally:
         stop.set()
 
 
-def test_unplugged_camera_alerts_after_5_min_then_resolves(cfg: StoreConfig, tmp_path: Path):
+def test_unplugged_camera_alerts_after_a_minute_then_resolves(cfg: StoreConfig, tmp_path: Path):
     stop = threading.Event()
     srv = serve(cfg, stop, port=0)
     fc = fleet(tmp_path, f"http://127.0.0.1:{srv.server_port}")
@@ -61,8 +61,8 @@ def test_unplugged_camera_alerts_after_5_min_then_resolves(cfg: StoreConfig, tmp
         assert mon.step(t0) == []
         unplug(cfg, "cam01")
         assert mon.step(t0 + 30) == []  # just went down: no page yet
-        assert mon.step(t0 + 30 + 299) == []
-        (alert,) = mon.step(t0 + 30 + 300)
+        assert mon.step(t0 + 30 + 59) == []
+        (alert,) = mon.step(t0 + 30 + 60)
         assert alert["state"] == "firing" and alert["key"] == "camera:cam01"
         assert alert["text"].startswith("🔴 store-test: cam01 down")
         assert Monitor(fc).step(t0 + 400) == []  # restarted monitor remembers it already paged
@@ -74,7 +74,7 @@ def test_unplugged_camera_alerts_after_5_min_then_resolves(cfg: StoreConfig, tmp
         stop.set()
 
 
-def test_full_disk_alerts_immediately_and_unreachable_after_5_min(tmp_path: Path):
+def test_full_disk_alerts_immediately_and_unreachable_after_a_minute(tmp_path: Path):
     used = {"pct": 91.0}
     fc = fleet(tmp_path, "http://store")
     sent: list[dict] = []
@@ -93,7 +93,8 @@ def test_full_disk_alerts_immediately_and_unreachable_after_5_min(tmp_path: Path
         raise ConnectionRefusedError(url)
 
     mon = Monitor(fleet(tmp_path / "b", "http://127.0.0.1:9"), dead, sent.append)
-    assert mon.step(2000.0) == [] and mon.step(2300.0)[0]["key"] == "unreachable"
+    assert mon.step(2000.0) == [] and mon.step(2059.0) == []
+    assert mon.step(2060.0)[0]["key"] == "unreachable"
     assert Monitor(fleet(tmp_path / "c", "http://127.0.0.1:9")).step(3000.0) == []  # real HTTP, refused
 
 
@@ -117,3 +118,12 @@ def test_alerts_reach_the_webhook(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     finally:
         srv.shutdown()
     assert got == [{"text": "🔴 store-test: cam01 down (5 min)"}]
+
+
+def test_production_fleet_pages_a_dead_box_after_a_minute():
+    """The shipped example and the code default agree: down_after_s is 60 and a poll is 30 s, so <= 90 s."""
+    from site_helpers import REPO
+
+    shipped = FleetConfig.load(REPO / "configs" / "fleet.example.yaml")
+    default = FleetConfig(stores=shipped.stores)
+    assert shipped.down_after_s == default.down_after_s == 60 and shipped.poll_s == default.poll_s == 30

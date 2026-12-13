@@ -12,7 +12,7 @@ binary serves every store and every role and only the config path changes.
     label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
     camera-config CONFIG [--apply]   compare cameras with the YAML over ONVIF; --apply pushes the differences
     fetch-models                     download the pinned face-blur detector (sha256 checked)
-    fleet FLEET_CONFIG               central monitor: alert on cameras down > 5 min, disks > 85 %
+    fleet FLEET_CONFIG               central monitor: alert on cameras down > 1 min, disks > 85 %
 
 Each `run` role is its own process (Docker service or systemd unit) so a crash in one never
 stops recording. SIGTERM/SIGINT set a stop event; every role exits cleanly from it.

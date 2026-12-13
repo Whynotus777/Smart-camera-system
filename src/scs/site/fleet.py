@@ -1,5 +1,5 @@
 """Central fleet monitor: scrapes every store's /healthz and /api/status (over the VPN) and alerts once
-when a camera stays down past `down_after_s` (5 min), a store stays unreachable that long, or a
+when a camera stays down past `down_after_s` (1 min), a store stays unreachable that long, or a
 disk passes `disk_max_pct`, then once more when it clears, so a dead camera is caught in minutes without
 paging on every blip.
 
@@ -34,9 +34,9 @@ class FleetStore(BaseModel):
 class FleetConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     stores: list[FleetStore] = Field(min_length=1)
-    down_after_s: float = Field(default=300, gt=0)  # camera down or store unreachable this long -> alert
+    down_after_s: float = Field(default=60, gt=0)  # camera down or store unreachable this long -> alert
     disk_max_pct: float = Field(default=85, gt=0, lt=100)
-    poll_s: float = Field(default=30, gt=0)
+    poll_s: float = Field(default=30, gt=0)  # a dead box pages within down_after_s + poll_s
     state_path: Path = Path("/var/lib/scs-fleet/state.json")
     alert_log: Path = Path("/var/lib/scs-fleet/alerts.jsonl")
     webhook_env: str = "SCS_FLEET_WEBHOOK"  # env var holding a Slack-compatible incoming webhook URL
@@ -64,7 +64,8 @@ def problems(cfg: FleetConfig, store: FleetStore, fetch: Fetch) -> dict[str, str
     out = {f"camera:{cam}": f"{cam} down" for cam in health.get("down", [])}
     if (used := status.get("disk", {}).get("used_pct", 0)) > cfg.disk_max_pct:
         out["disk"] = f"disk {used}% used (limit {cfg.disk_max_pct:g}%)"
-    out.update({a["key"]: a["text"] for a in status.get("alerts", []) if a["key"] in ("upload", "evicted")})
+    paged = ("upload", "evicted", "standby")  # alerts that lose no footage but need a person
+    out.update({a["key"]: a["text"] for a in status.get("alerts", []) if a["key"] in paged})
     return out
 
 

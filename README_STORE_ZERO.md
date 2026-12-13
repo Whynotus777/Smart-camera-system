@@ -50,7 +50,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `camconfig.py` | Read cameras' resolution/fps/bitrate/GOP/NTP over ONVIF, push only the differences, verify by re-reading; drift shown in `/api/status` |
 | `clock.py` | chrony NTP offset and per-camera ONVIF clock drift for `status`; unhealthy above 1 s |
 | `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
-| `fleet.py` | Central monitor over the VPN: alerts on a camera or store down > 5 min, disk > 85 % (`configs/fleet.example.yaml`) |
+| `fleet.py` | Central monitor over the VPN: alerts on a camera or store down > 1 min, disk > 85 % (`configs/fleet.example.yaml`) |
 | `cli.py` | `validate, discover, health, preview, budget, sweep, label-export, label-import, camera-config, fetch-models, fleet, run <role>` |
 
 ### Data layout (`/srv/scs/<store-id>/`)
@@ -200,7 +200,7 @@ Each ticket is independent, sized for one agent, with the done-check stated.
 8. **Upload to central storage.** Push clips + manifests (never raw segments) to the training bucket with
    resumable uploads, delete locally only after a verified upload. Done: survives a network cut mid-upload.
 9. **Fleet monitoring.** Scrape `/healthz` and `/api/status` from every store over a VPN (e.g. Tailscale); alert
-   on a camera down > 5 min or disk > 85 %. Done: alert fires on an unplugged camera.
+   on a camera down > 1 min or disk > 85 %. Done: alert fires on an unplugged camera.
 10. **Pin PyAV.** `tests/ingest/test_ingest_probe.py` fails with av 18 ("Container is not open"); pin a working
     range in the `perception` extra or fix `scripts/rtsp_probe.py`. Done: test passes with the pinned version.
 11. **Camera config push.** Set codec/resolution/fps/GOP/audio-off on each camera via ONVIF instead of by hand.
