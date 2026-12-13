@@ -141,9 +141,9 @@ class Scene:
                 kps[7] = (*elbow, 0.9)  # left elbow, wrist (COCO17): the reaching arm
                 kps[9] = (hand[0] + self.rng.normal(0, 2), hand[1] + self.rng.normal(0, 2), 0.9)
             box = (x1, y1, x2, y2)
-        img = np.roll(img, shift, axis=(0, 1))
+        moved = np.roll(img, shift, axis=(0, 1)).astype(np.float32)
         gain = 1 + self.rng.normal(0, 0.02)
-        noisy = img.astype(np.float32) * gain + self.rng.normal(0, 2.5, img.shape)
+        noisy = moved * gain + self.rng.normal(0, 2.5, img.shape)
         return np.clip(noisy, 0, 255).astype(np.uint8), box, kps
 
 
