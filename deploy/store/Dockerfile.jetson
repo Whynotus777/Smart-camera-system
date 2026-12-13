@@ -49,7 +49,7 @@ ARG TORCHVISION_SHA256=907c4c1933789645ebb20dd9181d40f8647978e6bd30086ae7b01febb
 RUN if [ "$WITH_TORCH" = 1 ]; then \
         curl -fsSL "$TORCHVISION_WHEEL" -o /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
         && echo "$TORCHVISION_SHA256  /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl" | sha256sum -c - \
-        && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
+        && uv pip install --python /opt/venv --no-cache pillow && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
         && rm -f /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl; \
     fi
 
