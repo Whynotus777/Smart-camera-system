@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from scs.contracts import Event, EventType, FrameRef, Track
 from scs.geometry import normalize_bbox
 from scs.site.config import Interaction, StoreZone
+from scs.site.hands import HandDetector
 from scs.site.interaction import event_id
 
 SHELF_SCHEMA = "scs.site.shelf_event/1"
@@ -331,8 +332,10 @@ class MotionInteractionDetector:
         cfg: Interaction,
         epoch: int = 0,
         motion_min: float = 0.02,
+        hands: HandDetector | None = None,
     ) -> None:
         self.camera_id, self.cfg, self.epoch, self.motion_min = camera_id, cfg, epoch, motion_min
+        self.hands = hands  # when set, the hand comes from this detector instead of the motion proxy
         self.zones = [z for z in zones if z.type in cfg.zone_types]
         self.prev: dict[str, np.ndarray] = {}
         self.prev_frame: np.ndarray | None = None
@@ -376,10 +379,33 @@ class MotionInteractionDetector:
             far = d >= np.quantile(d, 0.9)
             self.hand[t.track_id] = (float(xs[far].mean()), float(ys[far].mean()))
 
+    def _detected_hands(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> None:
+        """The best-scoring detected hand in each person box; no hand seen this frame clears the track."""
+        assert self.hands is not None
+        live = [t for t in tracks if t.state != "lost"]
+        found = self.hands.detect([(frame, img)], [[t.bbox for t in live]])[0]
+        for t in tracks:
+            x0, y0, x1, y1 = t.bbox
+            mine = [
+                d
+                for d in found
+                if d.cls == "hand"
+                and x0 - 16 <= (d.bbox[0] + d.bbox[2]) / 2 <= x1 + 16
+                and y0 - 16 <= (d.bbox[1] + d.bbox[3]) / 2 <= y1 + 16
+            ]
+            if not mine:
+                self.hand.pop(t.track_id, None)
+                continue
+            b = max(mine, key=lambda d: d.score).bbox
+            self.hand[t.track_id] = ((b[0] + b[2]) / 2 / frame.width, (b[1] + b[3]) / 2 / frame.height)
+
     def update(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> list[Event]:
         import cv2
 
-        self._hands(frame, img, tracks)
+        if self.hands is not None:
+            self._detected_hands(frame, img, tracks)
+        else:
+            self._hands(frame, img, tracks)
         rects = {z.id: _rect(z) for z in self.zones}
         owner: dict[int | None, str] = {}  # each track reaches into exactly one overlapping zone
         covered: set[str] = set()

@@ -11,13 +11,13 @@ import numpy as np
 import pytest
 from test_site_live import FakeDetector
 
-from scs.contracts import Event, EventType
+from scs.contracts import Event, EventType, FrameRef
 from scs.site.config import Hours, StoreConfig, StoreZone, check
 from scs.site.eventlog import EventLog
 from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
 from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, ShelfChange, align, classify
-from scs.site.shelf_eval import ZONES, evaluate, sprite
+from scs.site.shelf_eval import ZONES, episodes, evaluate, hand_detector, sprite
 
 # Measured on seed 7 (60 reaches per view, 640x360) and set just under it. The overhead box + motion path
 # barely finds overhead reaches (it needs a top-down hand detector), so its recall floors are low on purpose
@@ -29,11 +29,13 @@ GATES = {
     },
     "overhead": {
         "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
-        "motion": {"pickup": (0.6, 0.15), "put_back": (0.6, 0.1), "touch": (0.9, 0.1)},
+        "motion": {"pickup": (0.9, 0.6), "put_back": (0.9, 0.6), "touch": (0.9, 0.8)},
+        "motion_hand": {"pickup": (0.9, 0.8), "put_back": (0.9, 0.7), "touch": (0.9, 0.8)},
     },
-    "overhead_linger": {  # shopper stays over the shelf 0-2 s after the reach: same targets as overhead pose
+    "overhead_linger": {  # shopper stays over the shelf 0-2 s after the reach
         "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
-        "motion": {"pickup": (0.6, 0.15), "put_back": (0.6, 0.1), "touch": (0.7, 0.1)},
+        "motion": {"pickup": (0.9, 0.5), "put_back": (0.9, 0.5), "touch": (0.7, 0.6)},
+        "motion_hand": {"pickup": (0.9, 0.8), "put_back": (0.9, 0.8), "touch": (0.8, 0.7)},
     },
 }
 
@@ -128,9 +130,11 @@ def report(request: pytest.FixtureRequest) -> dict:
     return evaluate(seed=7, n=60, view=request.param)
 
 
-@pytest.mark.parametrize("path", ["pose", "motion"])
+@pytest.mark.parametrize("path", ["pose", "motion", "motion_hand"])
 def test_synthetic_eval_meets_its_precision_and_recall_gates(report: dict, path: str) -> None:
     view = report["view"]
+    if path not in GATES[view]:
+        pytest.skip(f"{path} is only evaluated on overhead views")
     for action, (p_min, r_min) in GATES[view][path].items():
         got = report[path]["by_type"][action]
         print(
@@ -138,7 +142,7 @@ def test_synthetic_eval_meets_its_precision_and_recall_gates(report: dict, path:
             f"({got['n_pred']} predicted, {got['n_truth']} true) {report[path]['ms_per_frame']} ms/frame"
         )
         assert got["precision"] >= p_min and got["recall"] >= r_min, (view, path, action, got)
-    assert report[path]["ms_per_frame"] < 20
+    assert report[path]["ms_per_frame"] < (250 if path == "motion_hand" else 20)
 
 
 def test_alignment_finds_a_large_nudge_coarse_to_fine() -> None:
@@ -271,3 +275,19 @@ def test_unresolved_reaches_reach_metrics_by_camera_zone_and_reason(cfg: StoreCo
     )
     label = 'camera="' + cam.cam.camera_id + '",zone="s1",reason="never_cleared"'
     assert "scs_shelf_unresolved_total{" in text and label in text
+
+
+def test_the_hand_detector_finds_the_drawn_hand_in_an_unseen_overhead_scene() -> None:
+    frames, _ = episodes(7, 4, "overhead")
+    det = hand_detector()
+    close = total = 0
+    for k, (ts, img, box, kps) in enumerate(frames):
+        if box is None or np.hypot(kps[9][0] - kps[8][0], kps[9][1] - kps[8][1]) <= 1:
+            continue
+        ref = FrameRef(camera_id="c", epoch=0, seq=k, frame_idx=k, ts=ts, width=640, height=360)
+        hands = [d for d in det.detect([(ref, img)], [[box]])[0] if d.cls == "hand"]
+        total += 1
+        if hands:
+            b = max(hands, key=lambda d: d.score).bbox
+            close += np.hypot((b[0] + b[2]) / 2 - kps[9][0], (b[1] + b[3]) / 2 - kps[9][1]) < 16
+    assert total and close / total >= 0.7

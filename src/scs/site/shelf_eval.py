@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from scs.contracts import Event, FrameRef, Pose, Track
 from scs.site.config import Interaction, StoreZone
+from scs.site.hands import HandDetector
 from scs.site.interaction import ShelfInteractionDetector
 from scs.site.shelf import ACTIONS, MotionInteractionDetector, ShelfChange, covered_zones
 
@@ -81,6 +83,7 @@ class Scene:
 
     zones = ZONES
     linger = False  # only the lingering overhead scene sets it
+    skin = (120, 150, 200)  # BGR of the drawn forearm and hand
     side = 0
 
     def person_x(self, rng: np.random.Generator, zone: StoreZone | None = None) -> int:
@@ -247,14 +250,14 @@ class OverheadScene(Scene):
                 arm = (sx - 40, cy)
                 elbow = ((arm[0] + hand[0]) // 2, (arm[1] + hand[1]) // 2)
                 cv2.line(img, arm, elbow, self.shirt, 13)
-                cv2.line(img, elbow, hand, (120, 150, 200), 9)
-                cv2.circle(img, hand, 9, (120, 150, 200), -1)
+                cv2.line(img, elbow, hand, self.skin, 9)
+                cv2.circle(img, hand, 9, self.skin, -1)
                 if carry is not None:
                     ch, cw = carry.shape[:2]
                     hx, hy = max(0, hand[0] - cw // 2), max(0, hand[1] - ch // 2)
                     img[hy : hy + ch, hx : hx + cw] = carry[: H - hy, : W - hx]
                 x1, y1 = min(x1, hand[0] - 12), min(y1, hand[1] - 12)
-                x2 = max(x2, hand[0] + 12)
+                x2, y2 = max(x2, hand[0] + 12), max(y2, hand[1] + 12)  # the person box holds the whole arm
                 kps[7] = (*elbow, 0.9)
                 kps[9] = (hand[0] + self.rng.normal(0, 2), hand[1] + self.rng.normal(0, 2), 0.9)
             box = (max(0, x1), max(0, y1), min(W, x2), y2)
@@ -285,10 +288,12 @@ class LingeringScene(OverheadScene):
 SCENES = {"front": Scene, "overhead": OverheadScene, "overhead_linger": LingeringScene}
 
 
-def episodes(seed: int, n: int, view: str = "front", scripted: list | None = None):  # noqa: ANN201 (a generator of frames and the truth they carry)
+def episodes(seed: int, n: int, view: str = "front", scripted: list | None = None, skin: tuple | None = None):  # noqa: ANN201 (a generator of frames and the truth they carry)
     """Frames (ts, image, person box, keypoints) for n reaches, and their ground truth."""
     rng = np.random.default_rng(seed)
     scene = SCENES[view](rng)
+    if skin is not None:  # hand-detector training: the same scenes with other skin tones
+        scene.skin = skin
     truth: list[Truth] = []
     frames = []
     t = 0.0
@@ -339,12 +344,20 @@ def episodes(seed: int, n: int, view: str = "front", scripted: list | None = Non
     return frames, truth
 
 
+@lru_cache(maxsize=1)
+def hand_detector() -> HandDetector:
+    """Fitted once per process on generated overhead scenes (never the eval seed)."""
+    return HandDetector.fit()
+
+
 def run(
     path: str, frames: list, cfg: Interaction, zones: list[StoreZone] = ZONES
 ) -> tuple[list[Event], float]:
     """Events from one reach path over the frames, and the analysis cost in ms per frame."""
     pose_det = ShelfInteractionDetector("cam", zones, cfg)
-    motion = MotionInteractionDetector("cam", zones, cfg)
+    motion = MotionInteractionDetector(
+        "cam", zones, cfg, hands=hand_detector() if path == "motion_hand" else None
+    )
     change = ShelfChange("synthetic", "cam", zones)
     out: list[Event] = []
     spent = 0.0
@@ -356,7 +369,7 @@ def run(
             poses = [Pose(frame=ref, track_id=1, keypoints=kps, model_id="synthetic")] if box else []
             closed = pose_det.update(ref, poses, tracks)
             busy = {zid for (_, zid) in pose_det.visits}
-        else:
+        else:  # "motion" and "motion_hand"
             closed = motion.update(ref, img, tracks)
             busy = motion.busy
         out += change.update(img, busy, closed, covered_zones(zones, tracks, ref) if path == "pose" else ())
@@ -404,7 +417,7 @@ def evaluate(seed: int = 7, n: int = 60, view: str = "front") -> dict:
         "size": f"{W}x{H}",
         "view": view,
     }
-    for path in ("pose", "motion"):
+    for path in ("pose", "motion", *(("motion_hand",) if view.startswith("overhead") else ())):
         events, ms = run(path, frames, cfg, SCENES[view].zones)
         report[path] = {"ms_per_frame": round(ms, 2), "events": len(events), "by_type": score(events, truth)}
     return report
