@@ -11,6 +11,7 @@ binary serves every store and every role and only the config path changes.
     label-export CONFIG --out FILE   review-queue clips as Label Studio tasks (+ FILE.xml labeling config)
     label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
     camera-config CONFIG [--apply]   compare cameras with the YAML over ONVIF; --apply pushes the differences
+    commission CONFIG                install-day checks end to end; exit 0 pass, 1 fail, 2 refused
     fetch-models                     download the pinned face and person detectors (sha256 checked)
     fleet FLEET_CONFIG               central monitor: alert on cameras down > 1 min, disks > 85 %
 
@@ -153,6 +154,19 @@ def cmd_fleet(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_commission(a: argparse.Namespace) -> int:
+    from scs.site.commission import commission, summary
+
+    try:
+        cfg = StoreConfig.load(a.config)
+    except Exception as ex:  # noqa: BLE001 (an unreadable config is a refusal, not a crash)
+        print(f"COMMISSION REFUSED: {a.config}: {type(ex).__name__}: {ex}")
+        return 2
+    code, rep, path = commission(cfg)
+    print(summary(rep, path))
+    return code
+
+
 def cmd_run(a: argparse.Namespace) -> int:
     import importlib
 
@@ -207,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     fm = sub.add_parser("fetch-models")
     fm.add_argument("--face-only", action="store_true", help="skip the person detector (record-only images)")
     fm.set_defaults(fn=cmd_fetch_models)
+    cm = sub.add_parser("commission")
+    cm.add_argument("config")
+    cm.set_defaults(fn=cmd_commission)
     fl = sub.add_parser("fleet")
     fl.add_argument("config")
     fl.set_defaults(fn=cmd_fleet)

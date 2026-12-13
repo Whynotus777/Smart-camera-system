@@ -147,6 +147,16 @@ def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable
         raise
 
 
+def default_blurrer(cfg: StoreConfig, detector: DetectorSelector | None = None) -> FaceBlurrer:
+    """The production blurrer for this store's privacy settings: YuNet faces plus the person-head fallback."""
+    p = cfg.privacy
+    detector = detector or DetectorSelector(MODEL_PATH, "cpu", lambda _: None)
+    yunet = YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf, MODEL_PATH, detector.get(),
+                       detector.demote)
+    people = PersonBoxes(p.blur_people_conf) if p.blur_people == "dfine" else None
+    return FaceBlurrer(yunet, p.blur_hold_frames, people=people, people_every=p.blur_people_every)
+
+
 def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str], None] = print,
                 blurrer: Callable[[], FaceBlurrer] | None = None, max_attempts: int = 5,
                 video: VideoSelector | None = None, detector: DetectorSelector | None = None) -> int:
@@ -155,13 +165,7 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
     p = cfg.privacy
     detector = detector or DetectorSelector(MODEL_PATH, "cpu", lambda _: None)
 
-    def default_blurrer() -> FaceBlurrer:
-        yunet = YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf, MODEL_PATH, detector.get(),
-                           detector.demote)
-        people = PersonBoxes(p.blur_people_conf) if p.blur_people == "dfine" else None
-        return FaceBlurrer(yunet, p.blur_hold_frames, people=people, people_every=p.blur_people_every)
-
-    make = blurrer or default_blurrer
+    make = blurrer or (lambda: default_blurrer(cfg, detector))
     video = video or VideoSelector("cpu", say)
     jobs = log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts)
     done = 0
