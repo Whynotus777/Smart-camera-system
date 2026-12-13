@@ -1,6 +1,7 @@
 """A top-down hand and forearm detector fitted on synthetic overhead scenes only (HOG plus colour patches,
-two RBF SVMs, sliding window inside person boxes), behind the Detector protocol (Detection cls 'hand' or
-'forearm'), so the box+motion shelf path sees the hand instead of guessing it from motion."""
+two RBF SVMs, a stride-8 window scan refined to stride 4 around the best hits, inside person boxes), behind
+the Detector protocol (Detection cls 'hand' or 'forearm'), so the box+motion shelf path sees the hand
+instead of guessing it from motion."""
 
 from __future__ import annotations
 
@@ -13,7 +14,10 @@ import numpy as np
 from scs.contracts import Detection, FrameRef
 
 WIN = 32  # px window, about one hand plus wrist in a 640x360 overhead frame
-STRIDE = 4
+STRIDE = 8  # coarse scan step; promising windows are re-scored at half the step around them
+REFINE = 4
+KEEP = 6  # coarse hits refined per class
+MARGIN = 0.5  # a coarse score this far below the decision boundary still earns a refinement
 PAD = 16  # px of a person box searched around it, so a hand just outside the box is still seen
 TRAIN_SEEDS = tuple(range(100, 124))  # never the eval seed (7)
 
@@ -133,12 +137,32 @@ class HandDetector:
 
     def _scan(self, crop: np.ndarray, ox: int, oy: int, ref: FrameRef, cv2: object) -> list[Detection]:
         h, w = crop.shape[:2]
-        spots = [(x, y) for y in range(0, h - WIN + 1, STRIDE) for x in range(0, w - WIN + 1, STRIDE)]
-        feats = features(np.asarray([crop[y : y + WIN, x : x + WIN] for x, y in spots]))
+        names = {1: "hand", 2: "forearm"}
+
+        def scores(spots: list[tuple[int, int]]) -> dict[int, np.ndarray]:
+            feats = features(np.asarray([crop[y : y + WIN, x : x + WIN] for x, y in spots]))
+            flag = cv2.ml.STAT_MODEL_RAW_OUTPUT  # type: ignore[attr-defined]
+            # a negative raw output is the +1 (target) side
+            return {k: -self.svms[k].predict(feats, flags=flag)[1].ravel() for k in names}  # type: ignore[attr-defined]
+
+        coarse = [(x, y) for y in range(0, h - WIN + 1, STRIDE) for x in range(0, w - WIN + 1, STRIDE)]
+        first = scores(coarse)
+        best = {coarse[i] for k in names for i in np.argsort(-first[k])[:KEEP] if first[k][i] > -MARGIN}
+        near = sorted(
+            {
+                (x + dx, y + dy)
+                for x, y in best
+                for dx in (-REFINE, 0, REFINE)
+                for dy in (-REFINE, 0, REFINE)
+                if 0 <= x + dx <= w - WIN and 0 <= y + dy <= h - WIN
+            }
+            - set(coarse)
+        )
+        spots = coarse + near
+        second = scores(near) if near else {k: np.empty(0) for k in names}
         dets: list[Detection] = []
-        for label, name in ((1, "hand"), (2, "forearm")):
-            _, raw = self.svms[label].predict(feats, flags=cv2.ml.STAT_MODEL_RAW_OUTPUT)  # type: ignore[attr-defined]
-            score = -raw.ravel()  # a negative raw output is the +1 (target) side
+        for label, name in names.items():
+            score = np.concatenate([first[label], second[label]])
             keep = np.nonzero(score > 0)[0]
             if not len(keep):
                 continue

@@ -24,6 +24,7 @@ SHELF_SCHEMA = "scs.site.shelf_event/1"
 MOTION_SOURCE = "scs.site.shelf.motion@1"
 Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
+RESCAN = 10  # frames after which a still person box is scanned for hands anyway
 DIFF_LEVEL = 30  # grey levels a pixel must change by to count as changed (after a 5 px blur)
 TOUCH_MAX = 0.010  # changed share of the zone below which nothing was moved
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
@@ -340,6 +341,7 @@ class MotionInteractionDetector:
         self.prev: dict[str, np.ndarray] = {}
         self.prev_frame: np.ndarray | None = None
         self.hand: dict[int | None, tuple[float, float]] = {}  # last hand proxy per anonymous track
+        self.scanned: dict[int | None, int] = {}  # frame index of each track's last hand scan
         self.boxes: dict[int | None, deque[tuple[float, float, float, float]]] = {}
         self.owner: dict[int | None, str] = {}  # the zone each track is reaching into
         self.covered: set[str] = set()
@@ -380,11 +382,38 @@ class MotionInteractionDetector:
             self.hand[t.track_id] = (float(xs[far].mean()), float(ys[far].mean()))
 
     def _detected_hands(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> None:
-        """The best-scoring detected hand in each person box; no hand seen this frame clears the track."""
+        """The best-scoring detected hand in each person box, scanned only where the box has motion (or every
+        RESCAN frames): a still box keeps its last hand, a scanned box with no hand clears the track."""
+        import cv2
+
         assert self.hands is not None
-        live = [t for t in tracks if t.state != "lost"]
-        found = self.hands.detect([(frame, img)], [[t.bbox for t in live]])[0]
+        g = cv2.GaussianBlur(
+            cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), None, fx=0.25, fy=0.25), (3, 3), 0
+        )
+        prev, self.prev_frame = self.prev_frame, g
+        moving = None if prev is None else cv2.absdiff(g, prev) > DIFF_LEVEL
+        h, w = g.shape
+        due: list[Track] = []
         for t in tracks:
+            if t.state == "lost":
+                continue
+            x0, y0, x1, y1 = normalize_bbox(t.bbox, frame)
+            area = (
+                None
+                if moving is None
+                else moving[int(y0 * h) : int(y1 * h) + 1, int(x0 * w) : int(x1 * w) + 1]
+            )
+            if (
+                area is None
+                or area.sum() >= 3
+                or frame.frame_idx - self.scanned.get(t.track_id, -RESCAN) >= RESCAN
+            ):
+                due.append(t)
+                self.scanned[t.track_id] = frame.frame_idx
+        if not due:
+            return
+        found = self.hands.detect([(frame, img)], [[t.bbox for t in due]])[0]
+        for t in due:
             x0, y0, x1, y1 = t.bbox
             mine = [
                 d
