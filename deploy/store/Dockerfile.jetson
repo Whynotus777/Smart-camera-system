@@ -1,0 +1,39 @@
+# The store image for a Jetson Orin box (arm64, JetPack 6 / L4T r36): the same roles as Dockerfile, plus an ffmpeg
+# built with jetson-ffmpeg so the NVDEC hardware decoder is available (Orin Nano has no encoder: clips stay libx264).
+# It builds on any arm64 host (nvmpi links against stubs); decoding itself only works on a Jetson, run with
+# `--runtime nvidia`, which mounts the real libnvv4l2 / libnvbufsurface from the host's L4T.
+ARG BASE=nvcr.io/nvidia/l4t-jetpack:r36.4.0
+
+FROM ${BASE} AS ffmpeg
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential cmake git pkg-config nasm ca-certificates libx264-dev libx265-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth=1 https://github.com/Keylost/jetson-ffmpeg.git /src/jetson-ffmpeg \
+    && cmake -S /src/jetson-ffmpeg -B /src/jetson-ffmpeg/build -DWITH_STUBS=ON \
+    && cmake --build /src/jetson-ffmpeg/build -j"$(nproc)" && cmake --install /src/jetson-ffmpeg/build && ldconfig
+RUN git clone --depth=1 -b release/7.1 https://github.com/FFmpeg/FFmpeg.git /src/ffmpeg \
+    && /src/jetson-ffmpeg/ffpatch.sh /src/ffmpeg \
+    && cd /src/ffmpeg && ./configure --prefix=/opt/ffmpeg --enable-gpl --enable-libx264 --enable-libx265 --enable-nvmpi \
+    && make -j"$(nproc)" install
+
+FROM ${BASE}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        chrony libx264-163 libx265-199 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ffmpeg /opt/ffmpeg /opt/ffmpeg
+COPY --from=ffmpeg /usr/local/lib/libnvmpi* /usr/local/lib/
+ENV PATH=/opt/ffmpeg/bin:$PATH LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib
+RUN ldconfig
+
+# JetPack's Ubuntu 22.04 has Python 3.10 and the code needs 3.11: uv brings its own. torch for the live role is
+# NVIDIA's Jetson wheel, not from PyPI, so it is not installed here (the record, clips, retention and status roles need none).
+COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
+WORKDIR /opt/scs
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY configs ./configs
+ENV UV_PYTHON_INSTALL_DIR=/opt/python VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 TZ=UTC
+RUN uv venv --python 3.11 /opt/venv && uv pip install --no-cache -e ".[perception,upload]" \
+    && python -m scs.site fetch-models  # the pinned face-blur detector (checked by sha256)
+
+ENTRYPOINT ["python", "-m", "scs.site"]
