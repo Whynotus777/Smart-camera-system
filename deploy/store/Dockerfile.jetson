@@ -39,7 +39,7 @@ ARG WITH_TORCH=1
 COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python
 RUN apt-get update && apt-get install -y -q --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN uv venv --python 3.10 /opt/venv
+RUN mkdir -p /opt/python RUN uv venv --python 3.10 /opt/venvRUN uv venv --python 3.10 /opt/venv uv venv --python 3.10 /opt/venv  # /opt/python stays empty: uv uses the base image's own 3.10
 RUN if [ "$WITH_TORCH" = 1 ]; then \
         curl -fsSL "$TORCH_WHEEL" -o /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && echo "$TORCH_SHA256  /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl" | sha256sum -c - \
         && uv pip install --python /opt/venv --no-cache /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl; \
@@ -67,7 +67,7 @@ RUN mkdir -p /out && if [ "$WITH_TORCH" = 1 ]; then \
 
 FROM ${RUNTIME_BASE}
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        chrony curl ca-certificates libx264-163 libx265-199 libopenblas0 libgomp1 \
+        chrony curl ca-certificates python3.10 libx264-163 libx265-199 libopenblas0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg /opt/ffmpeg /opt/ffmpeg
 COPY --from=ffmpeg /usr/local/lib/libnvmpi* /usr/local/lib/
