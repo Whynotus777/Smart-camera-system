@@ -22,8 +22,8 @@ pytestmark = pytest.mark.skipif(  # CI sets SCS_REQUIRE_FACE_EVAL: a missing mod
 )
 # Head coverage the fallback must reach, and the most pixelated area outside heads (times head area)
 GATES = {"crowd1": 1.0, "crowd2": 1.0, "sitting": 1.0, "crouching": 1.0, "distant": 1.0, "back": 1.0}
-# Most area pixelated outside heads (times head area); crowd1 pays for whole-person blurs of merged detections
-MAX_OUTSIDE = {"crowd1": 6.5, "crouching": 4.5, "distant": 4.5, "back": 4.5, "crowd2": 4.5, "sitting": 4.5}
+# Most area pixelated outside heads (times head area); every scene must stay within 4.5x
+MAX_OUTSIDE = {"crowd1": 4.5, "crouching": 4.5, "distant": 4.5, "back": 4.5, "crowd2": 4.5, "sitting": 4.5}
 
 
 def measure(scene: str, fallback: bool) -> tuple[float, float]:

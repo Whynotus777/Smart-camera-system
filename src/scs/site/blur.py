@@ -222,6 +222,23 @@ def plan_heads(people: list[tuple[Box, np.ndarray | None]], faces: list[Box]) ->
     return extra, whole
 
 
+# a smaller box this far inside a larger one, starting at its top, is the same person
+DUPLICATE_CONTAINED = 0.95
+
+
+def dedup_people(people: list[tuple[Box, np.ndarray | None]]) -> list[tuple[Box, np.ndarray | None]]:
+    """Drop a person box that merely repeats a smaller one: D-FINE and the live detector sometimes return a
+    second, taller box for one person, and that repeat has no face of its own, so it would be pixelated whole.
+    A person hidden behind another is kept, because the front person's box covers only about 0.9 of it."""
+    kept: list[tuple[Box, np.ndarray | None]] = []
+    for person in sorted(people, key=lambda q: q[0][2] * q[0][3]):
+        box = person[0]
+        if not any(overlap(k[0], box) >= DUPLICATE_CONTAINED and abs(k[0][1] - box[1]) <= 0.1 * box[3]
+                   for k in kept):
+            kept.append(person)
+    return kept
+
+
 class FaceBlurrer:
     """Stateful per clip: pixelates this frame's detections and keeps each box blurred for hold_frames
     frames after its last detection, so a missed frame doesn't flash an unblurred face. With a people
@@ -243,7 +260,7 @@ class FaceBlurrer:
         try:
             found = self.detect(bgr)
             if self.people and self.frames % self.people_every == 0:
-                extra, whole = plan_heads(self.people(bgr), found)
+                extra, whole = plan_heads(dedup_people(self.people(bgr)), found)
                 self.head_fallbacks += len(extra)
                 self.whole_person_blurs += len(whole)
                 found = found + extra + whole
