@@ -17,6 +17,7 @@ import importlib
 import json
 import math
 import os
+import secrets
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -160,10 +161,11 @@ def tracker_factory(cfg: StoreConfig) -> Callable[[], Tracker]:
     if cfg.inference.tracker == "bytetrack":
         from scs.perception.track_bytetrack import ByteTrackConfig, ByteTracker
 
-        return lambda: ByteTracker(ByteTrackConfig(frame_rate=fps))
+        return lambda: ByteTracker(ByteTrackConfig(frame_rate=fps), id_start=secrets.randbits(30))
     from scs.perception.track_botsort import AppearanceTrackConfig, AppearanceTracker
 
-    return lambda: AppearanceTracker(AppearanceTrackConfig(frame_rate=fps))  # re-ID memory off (privacy)
+    return lambda: AppearanceTracker(  # re-ID memory off (privacy); ids start at a random offset per run
+        AppearanceTrackConfig(frame_rate=fps), id_start=secrets.randbits(30))
 
 
 def pose_estimator(cfg: StoreConfig) -> TopDownPoseEstimator | None:
