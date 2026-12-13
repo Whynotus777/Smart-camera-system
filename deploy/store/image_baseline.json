@@ -1,0 +1,72 @@
+{
+ "with-torch": {
+  "total_mb": 5599.6,
+  "layers": [
+   {
+    "mb": 512.1,
+    "by": "RUN |1 WITH_TORCH=1 f=requirements-jetson-lean.txt; [ \"$WITH_TORCH\" = 1 ] && f=requirements-jetson.txt;     uv"
+   },
+   {
+    "mb": 420.0,
+    "by": "COPY /out/ / # buildkit"
+   },
+   {
+    "mb": 2839.4,
+    "by": "COPY /out/ /usr/local/cuda/lib64/ # buildkit"
+   },
+   {
+    "mb": 672.7,
+    "by": "COPY /opt/venv /opt/venv # buildkit"
+   },
+   {
+    "mb": 36.2,
+    "by": "COPY /uv /usr/local/bin/uv # buildkit"
+   },
+   {
+    "mb": 296.1,
+    "by": "COPY /opt/ffmpeg /opt/ffmpeg # buildkit"
+   },
+   {
+    "mb": 70.4,
+    "by": "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends         chrony"
+   },
+   {
+    "mb": 680.2,
+    "by": "apt-get update &&     apt-get upgrade -y &&     apt-get install -qq -y --no-install-recommends     bc     bzip"
+   },
+   {
+    "mb": 69.2,
+    "by": "ADD file:f8594e26831508c318e42c8dfd9942041031087b8de1bf3fec11fd75b8b30fd4 in /"
+   }
+  ]
+ },
+ "standby": {
+  "total_mb": 1441.8,
+  "layers": [
+   {
+    "mb": 286.4,
+    "by": "RUN |1 WITH_TORCH=0 f=requirements-jetson-lean.txt; [ \"$WITH_TORCH\" = 1 ] && f=requirements-jetson.txt;     uv"
+   },
+   {
+    "mb": 36.2,
+    "by": "COPY /uv /usr/local/bin/uv # buildkit"
+   },
+   {
+    "mb": 296.1,
+    "by": "COPY /opt/ffmpeg /opt/ffmpeg # buildkit"
+   },
+   {
+    "mb": 70.4,
+    "by": "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends         chrony"
+   },
+   {
+    "mb": 680.2,
+    "by": "apt-get update &&     apt-get upgrade -y &&     apt-get install -qq -y --no-install-recommends     bc     bzip"
+   },
+   {
+    "mb": 69.2,
+    "by": "ADD file:f8594e26831508c318e42c8dfd9942041031087b8de1bf3fec11fd75b8b30fd4 in /"
+   }
+  ]
+ }
+}
