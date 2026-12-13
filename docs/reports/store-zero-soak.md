@@ -58,3 +58,32 @@ does not finish. Both alert on the same condition, but the text is less specific
   eviction of clips that are not yet uploaded while the uplink is down.
 - Latency under backlog and 4-camera clip throughput at real capacity (needs the GPU box).
 - Tool licenses are in docs/DATA.md.
+
+## Follow-up: clips-role throughput and eviction of evidence
+
+Profile of one 9.6 s 4K clip (144 frames, 4K H.265 in, face-dense AVA content), box load average 17-20 from other jobs, so absolute
+times are inflated: decode 7.3 s, detect at work side 1280 15.5 s (640: 5.6 s), x264 veryfast encode 8.2 s (ultrafast 4.0 s), and
+**pixelation 6 of 10 s in a 40-frame cProfile**: a face seen every frame was pixelated hold_frames + 1 = 7 times over (each held box
+kept alongside the fresh one covering it). Fixes: a held box whose padded region a fresh box already covers is dropped (same area
+hidden, recall gates unchanged since scoring unions the boxes), and the clips role now exports `privacy.blur_workers` (3) clips at once
+(DB and manifest writes stay on one thread). Detection resolution and the recall gates were not touched.
+
+| | before | after |
+|---|---|---|
+| blur_video, one 4K clip, wall | 69.5 s | 43.0 s |
+| 1 camera, 240 s: due / uploaded, p50 latency | 5 / 2, 148 s | 5 / 3, 124 s |
+| 2 cameras: due / uploaded, p50 latency | 11 / 2, 173 s | 11 / 4, 152 s |
+| 4 cameras: due / uploaded, p50 latency | 22 / 2, 150 s | 22 / 11, 143 s |
+| clips-role CPU at 4 cameras | 0.76 cores | 2.8 cores |
+| faces pixelated on uploaded clips (1 / 2 / 4 cams) | 98.3 / 98.0 / 100% | 98.7 / 98.1 / 98.8% |
+| uploaded objects without a vouching manifest line | 0 | 0 |
+
+The 4-camera backlog still grows (11 of 22 due clips uploaded in 4 min) on this shared, heavily loaded box; it is 5x better, not solved.
+The next hotspot is YuNet at 1280 on 4K (about 0.1 s per frame): detection needs about 19 frames/s for 4 cameras at one clip per camera
+per 30 s, which the 4K detector reaches only with free cores or a GPU. The events here are denser than a store's.
+
+Eviction under disk pressure no longer drops evidence silently: footage that a pending clip still needs is evicted after all other
+footage, and clips not yet uploaded (and that footage) are written to `state/evicted.jsonl` before deletion; `/api/status` raises an
+`evicted` alert for 24 h and the fleet monitor pages on it. Covered by unit tests with a real sweep; not repeated on the soak rig
+(a black-holed uplink plus a ballast file) for lack of time. Evicting unuploaded clips is still the last resort, not forbidden:
+the alternative is a full disk that stops recording.

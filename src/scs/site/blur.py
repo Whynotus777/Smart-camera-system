@@ -120,6 +120,11 @@ def pixelate(img: np.ndarray, box: Box, pad: float, cells: int = 8) -> None:
     img[y0:y1, x0:x1] = cv2.resize(small, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_NEAREST)
 
 
+def inside(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    """Whether (x0, y0, x1, y1) region a lies within region b."""
+    return b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
+
+
 class FaceBlurrer:
     """Stateful per clip: pixelates this frame's detections and keeps each box blurred for `hold_frames`
     frames after its last detection, so a missed frame doesn't flash an unblurred face. A detector error
@@ -139,7 +144,11 @@ class FaceBlurrer:
             pixelate(bgr, (0, 0, bgr.shape[1], bgr.shape[0]), 0.0)
             return bgr
         self.faces_seen += len(found)
-        kept = [(b, ttl - 1) for b, ttl in self.active if ttl > 1]
+        fresh = [padded(b, self.pad, bgr.shape) for b in found]
+        # a held box whose pixelated area a fresh box already covers adds nothing (a face seen every frame
+        # would otherwise be pixelated hold_frames + 1 times over)
+        kept = [(b, ttl - 1) for b, ttl in self.active
+                if ttl > 1 and not any(inside(padded(b, self.pad, bgr.shape), f) for f in fresh)]
         self.active = kept + [(b, self.hold_frames + 1) for b in found]
         for b, _ in self.active:
             pixelate(bgr, b, self.pad)

@@ -3,13 +3,15 @@ events pruned."""
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
 from scs.contracts import Event, EventType
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
-from scs.site.retention import sweep
+from scs.site.retention import LEDGER, sweep
+from scs.site.status import evicted_alert
 
 NOW = 1_800_000_000.0  # fixed clock: 2027-01-15
 
@@ -27,6 +29,12 @@ def clip(cfg: StoreConfig, ts: float, name: str) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"x")
     return p
+
+
+def pickup(ts: float) -> Event:
+    return Event(event_id="evt1", type=EventType.SHELF_INTERACTION, camera_id="cam01", ts=ts, track_id=3,
+                 zone_id="s1", confidence=0.8, source="test",
+                 data={"kind": "pickup_candidate", "t_end": ts + 1.0, "hands": ["left"]})
 
 
 def test_policy_ages_out_each_kind(cfg: StoreConfig):
@@ -58,3 +66,27 @@ def test_newest_segment_per_camera_is_never_evicted(cfg: StoreConfig):
     a, b = seg(cfg, "cam01", NOW - 60), seg(cfg, "cam02", NOW - 60)
     res = sweep(cfg, NOW, used_pct=lambda _: 99.0)
     assert a.exists() and b.exists() and res.evicted == 0
+
+
+def test_evicting_evidence_that_never_left_the_box_is_recorded_and_alerts(cfg: StoreConfig):
+    old, new = seg(cfg, "cam01", NOW - 7200), seg(cfg, "cam01", NOW - 60)
+    waiting = seg(cfg, "cam01", NOW - 3600)  # footage of a clip that has not been cut yet
+    c = clip(cfg, NOW - 86400, "not-uploaded")
+    log = EventLog(cfg.store_dir / "db" / "events.sqlite")
+    log.add([pickup(NOW - 3590)], {"evt1": (NOW - 3599.5, NOW - 3599)})
+    sweep(cfg, NOW, used_pct=lambda _: 99.0, log=log)  # nothing ever drops below the low line
+    assert not old.exists() and not waiting.exists() and not c.exists() and new.exists()
+    rows = [json.loads(x) for x in (cfg.store_dir / LEDGER).read_text().splitlines()]
+    assert [r["kind"] for r in rows] == ["footage_for_pending_clip", "clip_not_uploaded"]
+    assert "1 clips before upload and 1 footage" in evicted_alert(cfg, NOW + 5)
+    assert evicted_alert(cfg, NOW + 2 * 86400) is None
+
+
+def test_eviction_takes_footage_nobody_needs_before_footage_a_pending_clip_needs(cfg: StoreConfig):
+    needed, spare = seg(cfg, "cam01", NOW - 3600), seg(cfg, "cam01", NOW - 7200)
+    seg(cfg, "cam01", NOW - 60)
+    log = EventLog(cfg.store_dir / "db" / "events.sqlite")
+    log.add([pickup(NOW - 3590)], {"evt1": (NOW - 3599.5, NOW - 3599)})
+    used = iter([90.0, 90.0, 70.0])
+    sweep(cfg, NOW, used_pct=lambda _: next(used), log=log)
+    assert needed.exists() and not spare.exists() and not (cfg.store_dir / LEDGER).exists()

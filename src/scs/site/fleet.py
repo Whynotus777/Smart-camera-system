@@ -64,7 +64,7 @@ def problems(cfg: FleetConfig, store: FleetStore, fetch: Fetch) -> dict[str, str
     out = {f"camera:{cam}": f"{cam} down" for cam in health.get("down", [])}
     if (used := status.get("disk", {}).get("used_pct", 0)) > cfg.disk_max_pct:
         out["disk"] = f"disk {used}% used (limit {cfg.disk_max_pct:g}%)"
-    out.update({a["key"]: a["text"] for a in status.get("alerts", []) if a["key"] == "upload"})
+    out.update({a["key"]: a["text"] for a in status.get("alerts", []) if a["key"] in ("upload", "evicted")})
     return out
 
 

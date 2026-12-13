@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from scs.app.evidence import atomic_ffmpeg
@@ -24,7 +25,7 @@ from scs.app.source import FFPROBE
 from scs.contracts import Event
 from scs.site.blur import FaceBlurrer, YuNetFaces, blur_video, video_stream
 from scs.site.config import StoreConfig
-from scs.site.eventlog import EventLog
+from scs.site.eventlog import ClipJob, EventLog
 from scs.site.labeling import auto_label, enqueue
 from scs.site.recorder import Segment, segments_between
 
@@ -106,40 +107,54 @@ def read_manifest(paths: Iterable[Path]) -> list[dict]:
     return list(recs.values())
 
 
+def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable[[], FaceBlurrer]) -> dict:
+    """Cut, blur and return the manifest record of one clip; no unblurred bytes ever sit at its final path."""
+    out = clip_path(cfg.store_dir, e)
+    cut = out.with_name(f".{out.stem}.cut")  # the unblurred cut never sits at a path upload can see
+    blur = cfg.privacy.blur_faces_on_export
+    try:
+        segs = segments_between(cfg.store_dir, job.camera_id, cfg.recording.segment_s, job.t0, job.t1)
+        t0, t1 = cut_clip(segs, job.t0, job.t1, cut)
+        if blur:
+            blur_video(cut, out, make_blurrer())
+            cut.unlink()
+        else:
+            os.replace(cut, out)
+        return manifest_record(cfg, e, out, t0, t1, blur)
+    except BaseException:
+        out.unlink(missing_ok=True)  # never leave an unblurred cut behind
+        cut.unlink(missing_ok=True)
+        raise
+
+
 def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str], None] = print,
                 blurrer: Callable[[], FaceBlurrer] | None = None, max_attempts: int = 5) -> int:
-    """Export every clip whose post-roll is on disk; returns how many were written."""
-    done = 0
+    """Export every clip whose post-roll is on disk, privacy.blur_workers at a time; returns how many
+    were written. Database and manifest writes stay on this thread."""
     p = cfg.privacy
-    blurrer = blurrer or (
-        lambda: FaceBlurrer(YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf),
-                            p.blur_hold_frames))
-    for job in log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts):
-        log.clip_attempt(job.event_id)
-        e = log.event(job.event_id)
-        out = clip_path(cfg.store_dir, e)
-        cut = out.with_name(f".{out.stem}.cut")  # the unblurred cut never sits at a path upload can see
-        blur = cfg.privacy.blur_faces_on_export
-        try:
-            segs = segments_between(cfg.store_dir, job.camera_id, cfg.recording.segment_s, job.t0, job.t1)
-            t0, t1 = cut_clip(segs, job.t0, job.t1, cut)
-            if blur:
-                blur_video(cut, out, blurrer())
-                cut.unlink()
-            else:
-                os.replace(cut, out)
-            rec, reason = auto_label(cfg, manifest_record(cfg, e, out, t0, t1, blur))
-            if reason:
-                enqueue(cfg.store_dir, rec, reason)  # queued first: a retry re-queues, never drops
-            append_manifest(manifest_path(cfg.store_dir, e.ts), rec)
-            log.clip_done(job.event_id, out)
-            done += 1
-        except Exception as ex:  # noqa: BLE001 (one bad clip must not stop the queue)
-            out.unlink(missing_ok=True)  # never leave an unblurred cut behind
-            cut.unlink(missing_ok=True)
-            final = job.attempts + 1 >= max_attempts
-            log.clip_failed(job.event_id, f"{type(ex).__name__}: {ex}", final)
-            say(f"[clips] {job.event_id} {'failed' if final else 'will retry'}: {ex}")
+    make = blurrer or (lambda: FaceBlurrer(YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf),
+                                           p.blur_hold_frames))
+    jobs = log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts)
+    done = 0
+    with ThreadPoolExecutor(p.blur_workers) as pool:
+        futures = {}
+        for job in jobs:
+            log.clip_attempt(job.event_id)
+            e = log.event(job.event_id)
+            futures[pool.submit(export_clip, cfg, e, job, make)] = (job, e)
+        for fut in as_completed(futures):
+            job, e = futures[fut]
+            try:
+                rec, reason = auto_label(cfg, fut.result())
+                if reason:
+                    enqueue(cfg.store_dir, rec, reason)  # queued first: a retry re-queues, never drops
+                append_manifest(manifest_path(cfg.store_dir, e.ts), rec)
+                log.clip_done(job.event_id, clip_path(cfg.store_dir, e))
+                done += 1
+            except Exception as ex:  # noqa: BLE001 (one bad clip must not stop the queue)
+                final = job.attempts + 1 >= max_attempts
+                log.clip_failed(job.event_id, f"{type(ex).__name__}: {ex}", final)
+                say(f"[clips] {job.event_id} {'failed' if final else 'will retry'}: {ex}")
     return done
 
 

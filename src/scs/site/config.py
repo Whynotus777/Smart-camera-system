@@ -87,6 +87,7 @@ class Privacy(_Cfg):
     blur_min_video_recall_by_variant: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(
         default_factory=dict)
     blur_work_side: int = Field(default=1280, ge=320)  # longest frame side the detector sees (px)
+    blur_workers: int = Field(default=3, ge=1, le=16)  # clips blurred at once
 
 
 class Interaction(_Cfg):

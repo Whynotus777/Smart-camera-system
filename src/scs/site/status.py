@@ -26,6 +26,7 @@ from scs.site import clock as clocks
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.recorder import newest_age
+from scs.site.retention import LEDGER
 
 STALE_S = 30.0  # a camera whose newest segment or decoded frame is older than this is down
 LIVE_STALE_S = 30.0  # the live role rewrites its snapshot every 5 s
@@ -67,6 +68,8 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
     alerts += [{"key": "clock", "text": i} for i in clock_issues]
     if up["problem"]:
         alerts.append({"key": "upload", "text": up["problem"]})
+    if lost := evicted_alert(cfg, now):
+        alerts.append({"key": "evicted", "text": lost})
     if used_pct > cfg.retention.disk_high_pct:
         alerts.append({"key": "disk", "text": f"disk {used_pct}% used, above "
                        f"{cfg.retention.disk_high_pct:g}%: oldest footage is being evicted"})
@@ -97,6 +100,21 @@ def upload_state(cfg: StoreConfig, now: float) -> dict[str, Any]:
         problem = f"upload failing{since}: {st['failed']} files waiting ({st.get('error', '')})"
     return {"backend": cfg.upload.backend, "age_s": None if age is None else round(age, 1), **st,
             "problem": problem}
+
+
+def evicted_alert(cfg: StoreConfig, now: float, window_s: float = 86400) -> str | None:
+    """Text for the evidence deleted under disk pressure in the last day (state/evicted.jsonl), if any."""
+    try:
+        lines = (cfg.store_dir / LEDGER).read_text().splitlines()
+        rows = [json.loads(line) for line in lines if line.strip()]
+    except (OSError, ValueError):
+        return None
+    recent = [r for r in rows if now - r["ts"] < window_s]
+    if not recent:
+        return None
+    clips = sum(r["kind"] == "clip_not_uploaded" for r in recent)
+    return (f"disk pressure deleted {clips} clips before upload and {len(recent) - clips} footage segments "
+            f"that clips still needed; last {now - recent[-1]['ts']:.0f} s ago ({LEDGER})")
 
 
 def _counts(d: dict[str, int]) -> str:

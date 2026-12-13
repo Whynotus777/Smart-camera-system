@@ -82,3 +82,10 @@ def test_clip_is_dropped_when_the_decoder_skips_frames(tmp_path, monkeypatch: py
     monkeypatch.setattr(blur, "video_stream", lambda p: {**real(p), "duration": 10.0})  # claims 100 frames
     with pytest.raises(RuntimeError, match="dropped frames"):
         blur_video(clip(tmp_path), tmp_path / "out.mp4", FaceBlurrer(lambda _: []))
+
+
+def test_a_face_seen_every_frame_is_not_held_over_itself():
+    b = FaceBlurrer(lambda _: [(10, 10, 20, 20)], hold_frames=6, pad=0.0)
+    for _ in range(5):
+        b(np.zeros((64, 64, 3), np.uint8))
+    assert len(b.active) == 1

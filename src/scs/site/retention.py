@@ -1,6 +1,10 @@
 """Retention and auto-delete: ages out footage, clips, manifests and events per store policy and
 evicts the oldest footage under disk pressure, so privacy limits hold without anyone remembering.
 
+Eviction never drops evidence silently: footage that a pending clip still needs goes after all other footage,
+and every clip not yet uploaded (or footage a pending clip needed) that has to go is written to
+state/evicted.jsonl, which status turns into an alert.
+
 Ages come from filenames (segment start, clip and manifest UTC day), never mtimes, so copying files
 around can't extend their life. Under disk pressure raw segments go first, oldest first, and clips
 only after segments run out, because clips are the labeled training data.
@@ -9,6 +13,7 @@ only after segments run out, because clips are the labeled training data.
 from __future__ import annotations
 
 import calendar
+import json
 import shutil
 import threading
 import time
@@ -16,11 +21,13 @@ from collections.abc import Callable
 from dataclasses import astuple, dataclass
 from pathlib import Path
 
+from scs.site.clips import read_manifest
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.recorder import list_segments
 
 DAY = 86400.0
+LEDGER = "state/evicted.jsonl"  # one line per item deleted under disk pressure that was not safely elsewhere
 
 
 @dataclass
@@ -43,6 +50,14 @@ def _clips(store_dir: Path) -> list[tuple[float, Path]]:
     """(UTC day start, path) for every clip, oldest first."""
     days = [(day, d) for d in (store_dir / "clips").glob("*") if (day := _day(d.name, "%Y%m%d")) is not None]
     return sorted((day, p) for day, d in days for p in d.glob("*.mp4"))
+
+
+def _record_loss(root: Path, now: float, path: Path, kind: str) -> None:
+    """Write the ledger line before the file goes, so a crash in between still leaves the record."""
+    (root / LEDGER).parent.mkdir(parents=True, exist_ok=True)
+    with (root / LEDGER).open("a") as f:
+        f.write(json.dumps({"ts": now, "path": path.relative_to(root).as_posix(), "kind": kind,
+                            "bytes": path.stat().st_size if path.exists() else 0}) + "\n")
 
 
 def disk_used_pct(path: Path) -> float:
@@ -83,9 +98,21 @@ def sweep(cfg: StoreConfig, now: float, used_pct: Callable[[Path], float] = disk
         res.events = log.prune(now - pol.events_days * DAY)
     if root.exists() and used_pct(root) > pol.disk_high_pct:
         newest = {s.camera_id: s.path for s in keep}  # keep is oldest-first; a camera's newest may be open
-        for p in [s.path for s in keep if s.path not in newest.values()] + [p for _, p in _clips(root)]:
+        waiting = [(j.camera_id, j.t0, j.t1) for j in log.due_clips(float("inf"))] if log else []
+        needed = {s.path for s in keep for cam, t0, t1 in waiting
+                  if cam == s.camera_id and s.t0 < t1 and s.t1 > t0}
+        old = [s.path for s in keep if s.path not in newest.values()]
+        kept_locally = {r["clip"] for r in read_manifest(root.glob("manifests/*.jsonl"))
+                        if r.get("label", {}).get("status") == "pending_review"}  # uploaded, kept for review
+        victims = [(p, "") for p in old if p not in needed]
+        victims += [(p, "footage_for_pending_clip") for p in old if p in needed]
+        victims += [(p, "" if p.relative_to(root).as_posix() in kept_locally else "clip_not_uploaded")
+                    for _, p in _clips(root)]
+        for p, lost in victims:
             if used_pct(root) <= pol.disk_low_pct:
                 break
+            if lost:
+                _record_loss(root, now, p, lost)
             p.unlink(missing_ok=True)
             res.evicted += 1
     for d in (root / "clips").glob("*/"):  # emptied day folders; camera segment folders stay for ffmpeg
