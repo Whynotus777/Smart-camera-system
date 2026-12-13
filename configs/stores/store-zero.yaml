@@ -260,6 +260,9 @@ privacy:
   # confidence 0.2: 0.975 on 320 Open Images faces >= 32 px (docs/reports/store-zero-face-blur.md). Never lower it.
   blur_min_recall: 0.97
   blur_min_conf: 0.2
+  blur_dark_conf: 0.06  # dark or grayscale (IR) frames: low light was 0.878 at 0.2 and is 0.956 at 0.06
+  # Per-variant floors (blur_variants.py), each the measured recall rounded down; see docs/reports/store-zero-face-blur.md.
+  blur_min_recall_by_variant: {ir: 0.99, low_light: 0.95, motion: 0.96, h264: 0.97, overhead: 0.96, wide_4k: 0.96}
 interaction:
   zone_types:
   - shelf

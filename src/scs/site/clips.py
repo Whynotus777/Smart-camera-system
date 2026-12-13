@@ -111,7 +111,8 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
     """Export every clip whose post-roll is on disk; returns how many were written."""
     done = 0
     p = cfg.privacy
-    blurrer = blurrer or (lambda: FaceBlurrer(YuNetFaces(p.blur_min_conf, p.blur_work_side)))
+    blurrer = blurrer or (
+        lambda: FaceBlurrer(YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf)))
     for job in log.due_clips(now - cfg.recording.segment_s - FOOTAGE_GRACE_S, max_attempts):
         log.clip_attempt(job.event_id)
         e = log.event(job.event_id)

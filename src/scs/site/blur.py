@@ -2,9 +2,10 @@
 clips can leave the box without exposing who was in them.
 
 OpenCV's YuNet (a 230 KB face detector, MIT) finds face boxes on the CPU with no identity features,
-run at a low confidence floor because a stray box costs a little extra pixelation and a miss leaks a face.
-Boxes are padded and held for a few frames after the last hit, so one missed detection doesn't flash an
-unblurred face, and pixelation (not a light Gaussian) makes the region unrecoverable. Failing closed: if
+run at a low confidence floor because a stray box costs a little extra pixelation and a miss leaks a face;
+dark and grayscale (IR) frames, where scores sag, get a lower floor still. Boxes are padded and held for a
+few frames after the last hit, so one missed detection doesn't flash an unblurred face, and pixelation
+(not a light Gaussian) makes the region unrecoverable. Failing closed: if
 the detector raises on a frame the whole frame is pixelated, and a clip with too many such frames, or
 with frames the decoder dropped, is rejected instead of exported. Recall is measured in blur_eval.py.
 """
@@ -30,6 +31,8 @@ MODEL_URL = ("https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656
 MODEL_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 MODEL_PATH = Path(os.environ.get("SCS_FACE_MODEL", Path(__file__).resolve().parents[3] / "models" / "yunet"
                                   / "face_detection_yunet_2023mar.onnx"))
+PAD = 0.2  # box growth per side; measured in blur_eval against every store-condition variant
+DARK_LUMA, GRAY_SAT = 60, 4  # a frame below this mean luma or mean HSV saturation uses the lower floor
 MAX_BLANK_FRAC = 0.25  # a clip with more detector failures than this is dropped, not exported
 
 
@@ -48,19 +51,32 @@ def fetch_model(path: Path = MODEL_PATH) -> Path:
     return path
 
 
+def is_dark_or_gray(bgr: np.ndarray) -> bool:
+    """True for night frames and IR (grayscale) frames, judged on a 256 px thumbnail."""
+    import cv2
+
+    thumb = cv2.resize(bgr, None, fx=256 / max(bgr.shape[:2]), fy=256 / max(bgr.shape[:2]),
+                       interpolation=cv2.INTER_AREA)
+    luma = cv2.mean(cv2.cvtColor(thumb, cv2.COLOR_BGR2GRAY))[0]
+    sat = cv2.mean(cv2.cvtColor(thumb, cv2.COLOR_BGR2HSV))[1]
+    return luma < DARK_LUMA or sat < GRAY_SAT
+
+
 class YuNetFaces:
     """Face *detector* (boxes only; its landmark output is discarded) running OpenCV's YuNet on the CPU.
 
     The confidence floor is deliberately low: a stray box only pixelates a little extra, a miss leaks a face.
+    Dark or grayscale frames (night, IR) score every face lower, so they use the lower `dark_conf` floor.
     Frames larger than `work_side` are downscaled for detection and the boxes scaled back."""
 
-    def __init__(self, min_conf: float = 0.2, work_side: int = 1280, model: Path = MODEL_PATH) -> None:
+    def __init__(self, min_conf: float = 0.2, work_side: int = 1280, dark_conf: float = 0.06,
+                 model: Path = MODEL_PATH) -> None:
         import cv2
 
         if not model.is_file():
             raise FileNotFoundError(f"{model} missing: run python -m scs.site fetch-models")
-        self.net = cv2.FaceDetectorYN.create(str(model), "", (320, 320), min_conf, 0.3, 5000)
-        self.work_side = work_side
+        self.net = cv2.FaceDetectorYN.create(str(model), "", (320, 320), min(min_conf, dark_conf), 0.3, 5000)
+        self.min_conf, self.dark_conf, self.work_side = min_conf, dark_conf, work_side
 
     def __call__(self, bgr: np.ndarray) -> list[Box]:
         import cv2
@@ -69,8 +85,11 @@ class YuNetFaces:
         small = cv2.resize(bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bgr
         self.net.setInputSize((small.shape[1], small.shape[0]))
         faces = self.net.detect(small)[1]
-        return [] if faces is None else [(int(x / s), int(y / s), int(w / s), int(h / s))
-                                         for x, y, w, h in faces[:, :4]]
+        if faces is None:
+            return []
+        floor = self.dark_conf if is_dark_or_gray(small) else self.min_conf
+        return [(int(x / s), int(y / s), int(w / s), int(h / s))
+                for x, y, w, h, c in faces[:, [0, 1, 2, 3, 14]] if c >= floor]
 
 
 def padded(box: Box, pad: float, shape: tuple[int, ...]) -> tuple[int, int, int, int]:
@@ -97,7 +116,7 @@ class FaceBlurrer:
     """Stateful per clip: blurs this frame's detections plus any seen in the last `hold_frames` frames.
     A detector error pixelates the whole frame and counts in `blanked` (fail closed)."""
 
-    def __init__(self, detect: Detector | None = None, hold_frames: int = 8, pad: float = 0.35) -> None:
+    def __init__(self, detect: Detector | None = None, hold_frames: int = 8, pad: float = PAD) -> None:
         self.detect = detect or YuNetFaces()
         self.hold_frames, self.pad = hold_frames, pad
         self.active: list[tuple[Box, int]] = []

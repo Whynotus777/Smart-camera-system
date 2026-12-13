@@ -6,6 +6,10 @@ the detector's boxes grown by the blurrer's own padding (blur.padded), so this s
 the box and not raw detector IoU. Faces under `MIN_FACE_PX` on the short side are reported separately and
 not gated: below that no cheap detector is reliable and overhead faces are rarely larger.
 
+Each photo is also scored under the store's conditions (blur_variants.py: IR, low light, motion blur, H.264
+at the store bitrate, overhead tilt, a 4K frame) and every variant has its own floor in
+`privacy.blur_min_recall_by_variant`, so a change that only breaks night frames still fails CI.
+
 The set is Open Images validation: Human-face boxes (CC BY 4.0) on images the Open Images index lists as
 CC BY 2.0, minus images with group-of or depiction boxes. `fetch` downloads it into data/face_eval
 (git-ignored, ~25 MB) with per-image attribution; nothing here computes embeddings or identifies anyone.
@@ -26,14 +30,16 @@ import random
 import sys
 import time
 import urllib.request
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from scs.site.blur import Box, Detector, YuNetFaces, padded
-from scs.site.config import StoreConfig
+from scs.site.blur import PAD, Box, Detector, YuNetFaces, padded
+from scs.site.blur_variants import VARIANTS
+from scs.site.config import Privacy, StoreConfig
 
 REPO = Path(__file__).resolve().parents[3]
 DATA_DIR = Path(os.environ.get("SCS_FACE_EVAL_DIR", REPO / "data" / "face_eval"))
@@ -42,6 +48,7 @@ IMAGE_URL = "https://open-images-dataset.s3.amazonaws.com/validation/{}.jpg"
 FACE = "/m/0dzct"  # Open Images "Human face"
 CC_BY_2 = "https://creativecommons.org/licenses/by/2.0/"
 MIN_FACE_PX = 32
+TRUTH_PAD = 0.35  # a labeled face's surroundings: blur there is not counted as false blur
 COVER = 0.5  # share of a face's area the blur must cover to count it as hidden
 
 
@@ -129,16 +136,21 @@ class Recall:
         return self.recalled / self.faces if self.faces else 0.0
 
 
-def score(detect: Detector, items: list[tuple[Path, list[Box]]], pad: float = 0.35) -> Recall:
-    """Run the blur stage's detector on every image and count the faces its padded boxes would hide."""
+def read(items: list[tuple[Path, list[Box]]]) -> Iterator[tuple[np.ndarray, list[Box]]]:
     import cv2
 
-    faces = hidden = gated = gated_hidden = stray = 0
-    spare = spent = 0.0
     for path, truth in items:
-        img = cv2.imread(str(path))
-        if img is None:
+        if (img := cv2.imread(str(path))) is None:
             raise FileNotFoundError(path)
+        yield img, truth
+
+
+def score(detect: Detector, items: Iterable[tuple[np.ndarray, list[Box]]], pad: float = PAD) -> Recall:
+    """Run the blur stage's detector on every image and count the faces its padded boxes would hide."""
+    faces = hidden = gated = gated_hidden = stray = count = 0
+    spare = spent = 0.0
+    for img, truth in items:
+        count += 1
         mask = np.zeros(img.shape[:2], bool)
         t0 = time.perf_counter()
         found = detect(img)
@@ -148,7 +160,7 @@ def score(detect: Detector, items: list[tuple[Path, list[Box]]], pad: float = 0.
             mask[y0:y1, x0:x1] = True
         face_area = np.zeros_like(mask)
         for b in truth:
-            x0, y0, x1, y1 = padded(b, pad, img.shape)
+            x0, y0, x1, y1 = padded(b, TRUTH_PAD, img.shape)
             face_area[y0:y1, x0:x1] = True
         spare += (mask & ~face_area).mean()
         for x, y, w, h in truth:
@@ -159,9 +171,26 @@ def score(detect: Detector, items: list[tuple[Path, list[Box]]], pad: float = 0.
                 gated += 1
                 gated_hidden += ok
         stray += sum(not any(_touch(b, t) for t in truth) for b in found)
-    n = max(1, len(items))
-    return Recall(len(items), faces, hidden, gated, gated_hidden, stray / n, 100 * spare / n,
+    n = max(1, count)
+    return Recall(count, faces, hidden, gated, gated_hidden, stray / n, 100 * spare / n,
                   1000 * spent / n)
+
+
+def score_variants(detect: Detector, items: list[tuple[Path, list[Box]]]) -> dict[str, Recall]:
+    """Recall, false blur and latency for every store-condition variant of the same photos (fixed seed)."""
+    out = {}
+    for name, variant in VARIANTS.items():
+        rng = np.random.default_rng(0)
+        out[name] = score(detect, (variant(img, truth, rng) for img, truth in read(items)))
+    return out
+
+
+def gates(p: Privacy) -> dict[str, float]:
+    """Per-variant recall floors: `clean` is blur_min_recall, the rest are blur_min_recall_by_variant."""
+    floors = {"clean": p.blur_min_recall, **p.blur_min_recall_by_variant}
+    if set(floors) != set(VARIANTS):
+        raise ValueError(f"blur gates must cover exactly {sorted(VARIANTS)}; got {sorted(floors)}")
+    return floors
 
 
 def frame_ms(detect: Detector, threads: int, runs: int = 10) -> float:
@@ -196,18 +225,19 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "fetch":
         print(f"{fetch(a.n)} images -> {DATA_DIR}")
         return 0
-    cfg = StoreConfig.load(a.config)
-    p = cfg.privacy
-    detect = YuNetFaces(p.blur_min_conf, p.blur_work_side)
-    result = score(detect, load())
-    ok = passes(result, p.blur_min_recall)
-    print(f"{result.images} images, {result.faces} faces; recall of faces >= {MIN_FACE_PX}px: "
-          f"{result.recall:.3f} ({result.gated_recalled}/{result.gated_faces}), all sizes: "
-          f"{result.recall_all_sizes:.3f}; stray boxes/image {result.stray_boxes_per_image:.2f}, false blur "
-          f"{result.false_blur_pct:.1f} % of the frame; {result.detect_ms:.0f} ms/image, 4K frame "
-          f"{frame_ms(detect, 1):.0f} ms (1 thread) / {frame_ms(detect, os.cpu_count() or 1):.0f} ms "
-          f"({os.cpu_count()} threads); gate {p.blur_min_recall}: {'PASS' if ok else 'FAIL'}")
-    return int(not ok)
+    p = StoreConfig.load(a.config).privacy
+    floors = gates(p)
+    detect = YuNetFaces(p.blur_min_conf, p.blur_work_side, p.blur_dark_conf)
+    results = score_variants(detect, load())
+    print(f"{'variant':10} {'recall>=32px':>12} {'gate':>5} {'all sizes':>9} {'false blur':>10} "
+          f"{'ms/image':>8}  verdict")
+    for name, r in results.items():
+        print(f"{name:10} {r.recall:>7.3f} ({r.gated_recalled}/{r.gated_faces}) {floors[name]:>5} "
+              f"{r.recall_all_sizes:>9.3f} {r.false_blur_pct:>9.1f}% {r.detect_ms:>8.0f}  "
+              f"{'PASS' if passes(r, floors[name]) else 'FAIL'}")
+    print(f"4K frame, detector only: {frame_ms(detect, 1):.0f} ms (1 thread) / "
+          f"{frame_ms(detect, os.cpu_count() or 1):.0f} ms ({os.cpu_count()} threads)")
+    return int(not all(passes(r, floors[n]) for n, r in results.items()))
 
 
 if __name__ == "__main__":
