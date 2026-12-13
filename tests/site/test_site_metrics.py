@@ -34,3 +34,14 @@ def test_values_labels_and_gaps():
     assert "scs_camera_decode_fps" not in text and "scs_live_snapshot_age_seconds" not in text  # None: not 0
     assert "scs_upload" not in text  # backend off
     assert text.count("# TYPE scs_camera_up") == 1
+
+
+def test_ingest_counters_are_typed_counter_and_absent_when_unknown():
+    cam = {**STATUS["cameras"][0], "reconnects": 2, "errors": 1, "dropped": 7}
+    text = render({**STATUS, "cameras": [cam]})
+    assert "# TYPE scs_camera_decode_errors_total counter" in text
+    assert "# TYPE scs_camera_frames_dropped_total counter" in text
+    assert 'scs_camera_reconnects_total{store="st\\"1",camera="cam01"} 2' in text
+    assert 'scs_camera_decode_errors_total{store="st\\"1",camera="cam01"} 1' in text
+    assert 'scs_camera_frames_dropped_total{store="st\\"1",camera="cam01"} 7' in text
+    assert "scs_camera_decode_errors_total{" not in render(STATUS)  # live role has not reported them

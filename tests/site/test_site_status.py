@@ -72,3 +72,15 @@ def test_http_endpoints(cfg: StoreConfig):
             assert 'scs_camera_up{store="store-test",camera="cam01"} 1' in r.read().decode()
     finally:
         stop.set()
+
+
+def test_ingest_counters_reach_metrics(cfg: StoreConfig):
+    fresh_store(cfg)
+    ingest = {"fps": 15.0, "fresh_frame_age_s": 0.1, "reconnects": 3, "errors": 2, "dropped": 9}
+    write_json_atomic(cfg.store_dir / "state" / "live.json",
+                      {"ts": time.time(), "cameras": {c: {"ingest": ingest} for c in ("cam01", "cam02")}})
+    from scs.site.metrics import render as metrics_text
+    text = metrics_text(collect(cfg))
+    assert 'scs_camera_frames_dropped_total{store="store-test",camera="cam01"} 9' in text
+    assert 'scs_camera_decode_errors_total{store="store-test",camera="cam02"} 2' in text
+    assert 'scs_camera_reconnects_total{store="store-test",camera="cam01"} 3' in text

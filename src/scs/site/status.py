@@ -59,7 +59,8 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
         rec_ok = not c.record or (age is not None and age < STALE_S)
         cams.append({"camera_id": c.camera_id, "role": c.role, "ok": rec_ok and live_ok,
                      "recording_age_s": None if age is None else round(age, 1), "decode_fps": ing.get("fps"),
-                     "reconnects": ing.get("reconnects"), "events_1h": per_cam.get(c.camera_id, {}),
+                     "reconnects": ing.get("reconnects"), "errors": ing.get("errors"),
+                     "dropped": ing.get("dropped"), "events_1h": per_cam.get(c.camera_id, {}),
                      "clock_drift_s": clk.get("camera_drift_s", {}).get(c.camera_id),
                      "config": conf.get(c.camera_id)})  # {"drift": {field: [now, wanted]}, "error"} or None
     disk = shutil.disk_usage(root if root.exists() else root.anchor)

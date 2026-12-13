@@ -22,12 +22,12 @@ class _Out:
         self.lines: list[str] = []
         self.seen: set[str] = set()
 
-    def gauge(self, name: str, help_: str, value: Any, **labels: Any) -> None:
+    def gauge(self, name: str, help_: str, value: Any, kind: str = "gauge", **labels: Any) -> None:
         if value is None:
             return
         if name not in self.seen:
             self.seen.add(name)
-            self.lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge"]
+            self.lines += [f"# HELP {name} {help_}", f"# TYPE {name} {kind}"]
         lab = ",".join(f'{k}="{_esc(v)}"' for k, v in {"store": self.store, **labels}.items())
         self.lines.append(f"{name}{{{lab}}} {float(value):g}")
 
@@ -53,6 +53,12 @@ def render(s: dict[str, Any]) -> str:
         g("scs_camera_recording_age_seconds", "Age of the newest segment.", cam["recording_age_s"], **k)
         g("scs_camera_decode_fps", "Frames per second the live role decodes.", cam["decode_fps"], **k)
         g("scs_camera_reconnects", "RTSP reconnects since the live role started.", cam["reconnects"], **k)
+        g("scs_camera_reconnects_total", "RTSP reconnects since the live role started.", cam["reconnects"],
+          "counter", **k)
+        g("scs_camera_decode_errors_total", "Ingest errors since the live role started.", cam.get("errors"),
+          "counter", **k)
+        g("scs_camera_frames_dropped_total", "Frames dropped by the ingest queue since the live role began.",
+          cam.get("dropped"), "counter", **k)
         g("scs_camera_clock_drift_seconds", "Camera clock minus box clock.", cam["clock_drift_s"], **k)
         for typ, n in (cam["events_1h"] or {}).items():
             g("scs_camera_events_1h", "Events in the last hour, by type.", n, type=typ, **k)
