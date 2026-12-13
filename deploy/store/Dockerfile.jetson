@@ -43,6 +43,25 @@ RUN if [ "$WITH_TORCH" = 1 ]; then \
         curl -fsSL "$TORCH_WHEEL" -o /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl && echo "$TORCH_SHA256  /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl" | sha256sum -c - \
         && uv pip install --python /opt/venv --no-cache /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl; \
     fi
+ARG TORCHVISION_WHEEL=https://pypi.jetson-ai-lab.io/jp6/cu129/+f/255/341cb5beb4673/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl
+ARG TORCHVISION_SHA256=255341cb5beb4673f0f1a26061105623f17a2b32188478c68b3f2e1a897d49a2
+RUN if [ "$WITH_TORCH" = 1 ]; then \
+        curl -fsSL "$TORCHVISION_WHEEL" -o /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl \
+        && echo "$TORCHVISION_SHA256  /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl" | sha256sum -c - \
+        && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl \
+        && rm -f /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl; \
+    fi
+
+# The CUDA libraries torch links, taken from the build base (JetPack 6.2, CUDA 12.6) so the runtime image carries them
+# and torch imports without relying on what the host mounts. Only for images built with torch.
+FROM ${BUILD_BASE} AS cudalibs
+ARG WITH_TORCH=1
+RUN mkdir -p /out && if [ "$WITH_TORCH" = 1 ]; then \
+        cd /usr/local/cuda/lib64 && cp -a libcudart.so* libcublas.so* libcublasLt.so* libnvrtc.so* libnvrtc-builtins.so* \
+            libcufft.so* libcurand.so* libcusparse.so* libcusolver.so* libcupti.so* /out/ \
+        && cp -a /usr/lib/aarch64-linux-gnu/libcudnn*.so* /usr/lib/aarch64-linux-gnu/libnvrtc* /out/ 2>/dev/null; \
+        ls -la /out; \
+    fi; true
 
 FROM ${RUNTIME_BASE}
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -59,6 +78,8 @@ RUN ldconfig
 COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
 COPY --from=torch /opt/python /opt/python
 COPY --from=torch /opt/venv /opt/venv
+COPY --from=cudalibs /out/ /usr/local/cuda/lib64/
+ENV LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib:/usr/local/cuda/lib64
 WORKDIR /opt/scs
 COPY pyproject.toml README.md ./
 COPY src ./src
