@@ -21,7 +21,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from scs.site import camconfig
+from scs.site import camconfig, metrics
 from scs.site import clock as clocks
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
@@ -179,7 +179,7 @@ def make_handler(cfg: StoreConfig, clock: clocks.Poller | None = None,
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
-            if path not in ("/", "/api/status", "/healthz"):
+            if path not in ("/", "/api/status", "/healthz", "/metrics"):
                 self.send_error(404)
                 return
             s = collect(cfg, clock=clock.latest if clock else None,
@@ -189,6 +189,8 @@ def make_handler(cfg: StoreConfig, clock: clocks.Poller | None = None,
                 code = 200 if s["healthy"] else 503
                 down = [c["camera_id"] for c in s["cameras"] if not c["ok"]]
                 body = json.dumps({"healthy": s["healthy"], "down": down, "clock": s["clock"]["issues"]})
+            elif path == "/metrics":
+                ctype, body = metrics.CONTENT_TYPE, metrics.render(s)
             elif path == "/":
                 ctype, body = "text/html; charset=utf-8", render(s)
             data = body.encode()

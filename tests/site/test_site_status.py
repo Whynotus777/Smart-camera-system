@@ -67,5 +67,8 @@ def test_http_endpoints(cfg: StoreConfig):
         assert json.load(urllib.request.urlopen(base + "/healthz"))["healthy"] is True  # noqa: S310
         assert json.load(urllib.request.urlopen(base + "/api/status"))["store_id"] == "store-test"  # noqa: S310
         assert b"<table>" in urllib.request.urlopen(base + "/").read()  # noqa: S310
+        with urllib.request.urlopen(base + "/metrics") as r:  # noqa: S310
+            assert r.headers["Content-Type"].startswith("text/plain; version=0.0.4")
+            assert 'scs_camera_up{store="store-test",camera="cam01"} 1' in r.read().decode()
     finally:
         stop.set()

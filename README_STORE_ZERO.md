@@ -22,7 +22,7 @@ per camera; retention auto-deletes; exported clips are face-pixelated by default
           clips      clip jobs -> cut from segments (no re-encode) -> optional face pixelation -> clips/ + manifests/
           retention  every 5 min: delete by age, evict oldest footage above the disk watermark
           upload     clips + manifests -> training bucket (resumable, verified, then local clip deleted)
-          status     http://127.0.0.1:8780  (/  HTML, /api/status JSON, /healthz 200/503, 503 on a clock > 1 s off)
+          status     http://127.0.0.1:8780  (/  HTML, /api/status JSON, /metrics Prometheus gauges, /healthz 200/503, 503 on a clock > 1 s off)
 ```
 
 One image, one config, six role processes (`python -m scs.site run <role> <config>`). They share nothing
@@ -43,6 +43,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `blur_video_eval.py` | Face-blur recall and false blur on AVA ActiveSpeaker clips under IR/low-light/motion; CI gate per variant |
 | `blur_variants.py` | Store-condition degradations (IR, low light, motion, H.264, overhead, 4K) of the face eval photos |
 | `blur_eval.py` | Face-blur recall, false blur and latency on a public labeled set (Open Images), gated in CI by `privacy.blur_min_recall` |
+| `metrics.py` | The status snapshot as Prometheus gauges at `/metrics` (camera up/age/fps/drift, disk, clock offset, alerts, clips, upload); None is left out, never 0 |
 | `retention.py` | Age policy + disk-pressure eviction (segments first, clips last, newest segment per camera never) |
 | `onboard.py` | ONVIF WS-Discovery, RTSP port scan, stream health vs camera profile, zone preview images |
 | `status.py` | Status page and health endpoint |
