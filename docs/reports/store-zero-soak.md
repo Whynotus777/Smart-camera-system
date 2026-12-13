@@ -87,3 +87,47 @@ footage, and clips not yet uploaded (and that footage) are written to `state/evi
 `evicted` alert for 24 h and the fleet monitor pages on it. Covered by unit tests with a real sweep; not repeated on the soak rig
 (a black-holed uplink plus a ballast file) for lack of time. Evicting unuploaded clips is still the last resort, not forbidden:
 the alternative is a full disk that stops recording.
+
+## Follow-up 2: detection cost, pipeline overlap, eviction on the rig
+
+On a quiet box YuNet at work side 1280 on a 4K frame is **18-21 ms** (8 threads; 55 ms on one thread), not the 0.1 s measured while other
+jobs held the load average at 17-20. Detection is a minority of a clip's time; the clips role was starved by contention and serialized:
+the Python loop read, blurred and wrote each frame in turn, so ffmpeg's decode and encode stalled on the pipes.
+
+Candidates measured, 4K canvases tiled from the photo recall set (faces at native size, 318 faces of at least 32 px):
+
+| Detector work side | recall at 4K | ms/frame | kept? |
+|---|---|---|---|
+| 1280 (shipped) | 0.965 | 32 | yes |
+| 960 | 0.947 | 12 | no, -1.8 points |
+| 640 | 0.921 | 8 | no, -4.4 points |
+
+Lower-resolution detection (full frame or as a first pass) loses recall that a refine step on candidate tiles cannot get back, and the
+gate's clean floor leaves only 0.5 points of margin. Motion gating would save at most the 20 ms of a ~90 ms real-content frame at a recall
+risk, so it was not built. Thread counts 2, 3 and 8 per worker gave the same clip throughput (9.3-9.6 s/clip). The encoder preset
+(veryfast, superfast, ultrafast: 22.4-23.7 s) is not the bottleneck either; presets only change size (2.9 / 6.3 / 8.2 MB).
+
+Kept: a read-ahead thread and a write thread around the blur loop (decode, detect/pixelate and encode now overlap), output byte-identical;
+4 blur workers.
+
+| | start of this round | after |
+|---|---|---|
+| One 4K clip, quiet box | 22.3 s | 16.5 s |
+| Three clips at once | not measured | 9.5 s per clip (4 workers: 8.6 s) |
+| 4 cameras, 240 s: due / uploaded, p50 latency | 22 / 11, 143 s | 22 / 13, 129 s |
+| Clips-role CPU at 4 cameras | 2.8 cores | 3.4 cores |
+| Faces pixelated on uploaded clips (4 cams) | 98.8% | 98.9% |
+
+Four cameras at one clip per camera per 30 s need 7.5 s per clip; the box now manages 8.6-9.5 s on this dense content (and was shared with
+other jobs, load average 7), so the backlog still grows, by about 9 of 22 over the 4 minutes. Not solved; the remaining cost is
+decode + 4K pixel copies + encode (the passthrough floor is 8 s of CPU per clip).
+
+Recall gates, before and after (same code path, unchanged detector): photo clean 0.975 (0.97), ir 0.988 (0.98), low_light 0.922 (0.92), motion
+0.969 (0.96), h264 0.975 (0.97), overhead 0.964 (0.96), wide_4k 0.956 (0.95); AVA video hold clean 0.978 (0.97), ir 0.984 (0.98),
+low_light 0.967 (0.96), motion 0.986 (0.98). All PASS and identical before and after.
+
+Eviction scenario on the rig (2 cameras, uplink black-holed, 2 clips waiting, ballast 0.5% past the eviction line): `evicted` alert in
+/api/status after 1.4 s; the fleet monitor paged within 20 s ("disk pressure deleted 2 clips before upload and 3 footage segments that
+clips still needed"); `state/evicted.jsonl` held 2 `clip_not_uploaded` and 3 `footage_for_pending_clip` lines; accounting of all 6 manifest
+clips against bucket, disk and ledger: 0 silently lost. The 2 clips and the footage of 3 not-yet-cut clips were genuinely lost (ledgered).
+Run it with `scripts/soak_store.py run --phases "" --fault-seconds 0 --evict`.
