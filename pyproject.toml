@@ -2,7 +2,7 @@
 name = "scs"
 version = "0.1.0"
 description = "Smart Camera System — retail loss-prevention perception stack"
-requires-python = ">=3.11"
+requires-python = ">=3.10"  # 3.10: the Jetson image, whose torch wheel is cp310
 dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6",

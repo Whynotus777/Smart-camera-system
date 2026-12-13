@@ -53,9 +53,17 @@ def _part_md5s(path: Path, part_size: int) -> list[bytes]:
     return out
 
 
+def _digest(f) -> str:  # noqa: ANN001
+    """sha256 of an open binary file; hashlib.file_digest needs Python 3.11 and the Jetson image runs 3.10."""
+    h = hashlib.sha256()
+    while chunk := f.read(1 << 20):
+        h.update(chunk)
+    return h.hexdigest()
+
+
 def _sha256(path: Path) -> str:
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        return _digest(f)
 
 
 class LocalDirStorage:

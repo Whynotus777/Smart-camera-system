@@ -20,7 +20,7 @@ import urllib.request
 import xml.etree.ElementTree as ET  # noqa: S405 (replies from our own LAN cameras)
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, fields
-from datetime import UTC, datetime
+from datetime import datetime, timezone  # timezone.utc: datetime.UTC needs 3.11; Jetson runs 3.10
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from xml.sax.saxutils import escape
@@ -86,7 +86,7 @@ def credentials(cam: StoreCamera) -> tuple[str, str] | None:
 
 
 def _security(user: str, password: str) -> str:
-    nonce, created = os.urandom(16), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    nonce, created = os.urandom(16), datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: UP017
     sha1 = hashlib.sha1(nonce + created.encode() + password.encode(), usedforsecurity=False)  # the standard
     digest = base64.b64encode(sha1.digest()).decode()
     return (f'<Security xmlns="{WSSE}"><UsernameToken><Username>{escape(user)}</Username>'

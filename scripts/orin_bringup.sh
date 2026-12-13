@@ -53,14 +53,22 @@ ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=1920x1080:rate=15 -t 6 -c:v l
 if [[ ! -s $CLIP ]]; then record hevc-decode FAIL "could not make the H.265 test clip (ffmpeg with libx265 needed on the host)"
 elif ((DRY)); then record hevc-decode SKIP "made a 6 s 1080p H.265 clip; would decode it with hevc_nvmpi and with the CPU"
 else
-  cpu() {  # cpu SECONDS_OF_USER_AND_SYSTEM: CPU seconds the decode used, from the container's own time
-    local s e; s=$(date +%s.%N); "$@" >/dev/null 2>&1; e=$(date +%s.%N); awk -v a="$s" -v b="$e" 'BEGIN { printf "%.1f", b - a }'
+  cpu() {  # cpu CMD...: "CPU_SECONDS VIDEO_SECONDS" of one decode; CPU is user+sys of ffmpeg and its threads (getrusage via python)
+    in_image -v "$OUT:/clip" --entrypoint python "$IMAGE" -c '
+import resource, subprocess, sys
+p = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *sys.argv[1:], "-i", "/clip/clip.mp4", "-f", "null", "-"],
+                   capture_output=True, text=True)
+r = resource.getrusage(resource.RUSAGE_CHILDREN)
+video = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                             "/clip/clip.mp4"], capture_output=True, text=True).stdout or 0)
+print(r.ru_utime + r.ru_stime, video, p.returncode)' "$@"
   }
   hw_out=$(in_image -v "$OUT:/clip" --entrypoint ffmpeg "$IMAGE" -v error -c:v hevc_nvmpi -i /clip/clip.mp4 -f null - 2>&1)
-  if [[ -z $hw_out ]] && in_image -v "$OUT:/clip" --entrypoint ffmpeg "$IMAGE" -v error -c:v hevc_nvmpi -i /clip/clip.mp4 -f null -; then
-    hw=$(cpu in_image -v "$OUT:/clip" --entrypoint ffmpeg "$IMAGE" -v error -c:v hevc_nvmpi -i /clip/clip.mp4 -f null -)
-    sw=$(cpu in_image -v "$OUT:/clip" --entrypoint ffmpeg "$IMAGE" -v error -i /clip/clip.mp4 -f null -)
-    record hevc-decode PASS "hevc_nvmpi decoded 6 s of 1080p; wall time hardware ${hw}s vs software ${sw}s"
+  if [[ -z $hw_out ]]; then
+    read -r hc hv <<<"$(cpu -c:v hevc_nvmpi)"
+    read -r sc sv <<<"$(cpu)"
+    load=$(awk -v a="$hc" -v b="$hv" -v c="$sc" -v d="$sv" 'BEGIN { printf "hevc_nvmpi %.3f vs software %.3f CPU s per s of video", a / b, c / d }')
+    record hevc-decode PASS "hevc_nvmpi decoded 6 s of 1080p; $load"
   else record hevc-decode FAIL "hevc_nvmpi failed: ${hw_out:0:160}"; fi
 fi
 

@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -9,7 +10,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 def test_dry_run_reports_every_check(tmp_path: Path):
     bundle = tmp_path / "bundle"
-    subprocess.run(["python", str(REPO / "deploy/store/ci_bundle.py"), str(bundle)], check=True)  # noqa: S603, S607
+    subprocess.run([sys.executable, str(REPO / "deploy/store/ci_bundle.py"), str(bundle)], check=True)  # noqa: S603, S607
     env = {k: v for k, v in os.environ.items() if not k.startswith("SCS_CAM")}
     env["SCS_BRINGUP_STATE"] = str(tmp_path / "state")
     proc = subprocess.run([str(REPO / "scripts/orin_bringup.sh"), str(bundle), "--dry-run"], env=env,  # noqa: S603

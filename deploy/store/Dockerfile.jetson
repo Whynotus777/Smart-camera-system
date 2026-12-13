@@ -29,27 +29,28 @@ RUN git init -q /src/ffmpeg && cd /src/ffmpeg \
         || { tail -60 ffbuild/config.log; exit 1; }; } \
     && make -j"$(nproc)" install
 
-# Python 3.12, not 3.11: NVIDIA publishes its Jetson torch only for 3.10, and the JetPack 6 index has a 3.12 build.
+# Python 3.10: every JetPack 6 torch wheel for 3.12 needs GLIBC_2.38, and L4T r36 (Ubuntu 22.04) has 2.35; the cp310
+# wheels need at most GLIBC_2.35 (checked with objdump). contracts.py, camconfig.py and upload.py run on 3.10.
 # The CUDA/cuDNN/TensorRT libraries torch links come from the host through the NVIDIA container runtime, as on any L4T container.
 FROM ${BUILD_BASE} AS torch
-ARG TORCH_WHEEL=https://pypi.jetson-ai-lab.io/jp6/cu129/+f/f36/0db283b1249b3/torch-2.8.0-cp312-cp312-linux_aarch64.whl
-ARG TORCH_SHA256=f360db283b1249b36a97b332bf8688917d9c7dbde4bc5120a03ae7a7e5a5d32c
+ARG TORCH_WHEEL=https://pypi.jetson-ai-lab.io/jp6/cu126/+f/62a/1beee9f2f1470/torch-2.8.0-cp310-cp310-linux_aarch64.whl
+ARG TORCH_SHA256=62a1beee9f2f147076a974d2942c90060c12771c94740830327cae705b2595fc
 ARG WITH_TORCH=1
 COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python
 RUN apt-get update && apt-get install -y -q --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN uv venv --python 3.12 /opt/venv
+RUN uv venv --python 3.10 /opt/venv
 RUN if [ "$WITH_TORCH" = 1 ]; then \
-        curl -fsSL "$TORCH_WHEEL" -o /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl && echo "$TORCH_SHA256  /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl" | sha256sum -c - \
-        && uv pip install --python /opt/venv --no-cache /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp312-cp312-linux_aarch64.whl; \
+        curl -fsSL "$TORCH_WHEEL" -o /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && echo "$TORCH_SHA256  /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl" | sha256sum -c - \
+        && uv pip install --python /opt/venv --no-cache /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl; \
     fi
-ARG TORCHVISION_WHEEL=https://pypi.jetson-ai-lab.io/jp6/cu129/+f/255/341cb5beb4673/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl
-ARG TORCHVISION_SHA256=255341cb5beb4673f0f1a26061105623f17a2b32188478c68b3f2e1a897d49a2
+ARG TORCHVISION_WHEEL=https://pypi.jetson-ai-lab.io/jp6/cu126/+f/907/c4c1933789645/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl
+ARG TORCHVISION_SHA256=907c4c1933789645ebb20dd9181d40f8647978e6bd30086ae7b01febb937d2d1
 RUN if [ "$WITH_TORCH" = 1 ]; then \
-        curl -fsSL "$TORCHVISION_WHEEL" -o /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl \
-        && echo "$TORCHVISION_SHA256  /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl" | sha256sum -c - \
-        && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl \
-        && rm -f /tmp/torchvision-0.23.0-cp312-cp312-linux_aarch64.whl; \
+        curl -fsSL "$TORCHVISION_WHEEL" -o /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
+        && echo "$TORCHVISION_SHA256  /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl" | sha256sum -c - \
+        && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
+        && rm -f /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl; \
     fi
 
 # The CUDA libraries torch links, taken from the build base (JetPack 6.2, CUDA 12.6) so the runtime image carries them
