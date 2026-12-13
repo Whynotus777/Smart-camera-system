@@ -43,6 +43,8 @@ MODEL_PATH = Path(os.environ.get("SCS_FACE_MODEL", Path(__file__).resolve().pare
                                   / "face_detection_yunet_2023mar.onnx"))
 PAD = 0.2  # box growth per side; measured in blur_eval against every store-condition variant
 DARK_LUMA, GRAY_SAT = 60, 4  # a frame below this mean luma or mean HSV saturation uses the lower floor
+HEAD_ASPECT = (1.0, 1.4, 2.0, 2.6)  # person box height over width: crouching, bust, seated, standing
+HEAD_FRACTION = (0.34, 0.27, 0.20, 0.155)  # head height over person height at those aspects
 KEYPOINT_CONF = 0.3  # a nose, eye or ear keypoint below this does not place a head
 MAX_BLANK_FRAC = 0.25  # a clip with more detector failures than this is dropped, not exported
 
@@ -136,8 +138,9 @@ class YuNetFaces:
 
 def head_box(person: Box, keypoints: np.ndarray | None = None) -> Box:
     """The head of a person: around the face keypoints (COCO17 rows of x, y, confidence; 0-4 are nose, eyes,
-    ears) when two or more are confident, else the top of the person box, sized generously (40% of its
-    width, up to 25% of its height) because a miss leaks a face."""
+    ears) when two or more are confident, else the top of the person box, sized by the box's aspect ratio:
+    a head is 15% of a standing person's height, 20% of a seated one's and over 30% of a crouching or
+    bust-framed one's, and never wider than the person or 0.8 of its own height."""
     x, y, w, h = person
     if keypoints is not None:
         pts = keypoints[:5][keypoints[:5, 2] >= KEYPOINT_CONF]
@@ -145,7 +148,9 @@ def head_box(person: Box, keypoints: np.ndarray | None = None) -> Box:
             side = max(np.ptp(pts[:, 0]) * 1.8, np.ptp(pts[:, 1]) * 2.4, 0.12 * w)
             cx, cy = pts[:, 0].mean(), pts[:, 1].mean()
             return int(cx - side / 2), int(cy - side * 0.55), int(side), int(side * 1.2)
-    hw, hh = int(0.4 * w), int(min(0.25 * h, 0.7 * w))
+    frac = float(np.interp(h / max(w, 1), HEAD_ASPECT, HEAD_FRACTION))
+    hh = int(frac * h)
+    hw = int(min(0.55 * w, 0.8 * hh))
     return x + (w - hw) // 2, y, hw, hh
 
 
@@ -176,10 +181,10 @@ def inside(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
 
 def has_face(head: Box, faces: list[Box]) -> bool:
     """Whether a detected face fills this head region: its centre in the head box grown by half and at least
-    30% of its area, so a sliver found on a half-hidden face does not stand in for the whole head."""
+    40% of its area, so a sliver found on a half-hidden face does not stand in for the whole head."""
     x, y, w, h = head
     return any(x - w // 2 <= fx + fw / 2 <= x + w + w // 2 and y - h // 2 <= fy + fh / 2 <= y + h + h // 2
-               and fw * fh >= 0.3 * w * h for fx, fy, fw, fh in faces)
+               and fw * fh >= 0.4 * w * h for fx, fy, fw, fh in faces)
 
 
 class FaceBlurrer:
