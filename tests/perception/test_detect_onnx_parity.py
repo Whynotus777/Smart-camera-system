@@ -17,7 +17,7 @@ from scs.perception.detect import iou_matrix
 from scs.perception.detect_backends import pick_runner
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE = ROOT / "tests/fixtures/video/demo_1.mp4"
+FIXTURE = ROOT / "tests/fixtures/video/demo_1.mp4"  # plus demo2.mp4: 24 frames from two clips
 CONF = 0.1  # the detector's own score floor (DetectorConfig.score_thresh): what tracking can ever see
 IOU_MIN, SCORE_TOL = 0.99, 0.01  # worst matched-box IoU, worst score difference
 
@@ -48,14 +48,16 @@ def test_onnx_cpu_matches_torch(tmp_path):
     ort = OrtRunner(onnx, "cpu")
     ref = TorchRunner(HF_ID, HF_REVISION, PERSON, 640, "cpu")
 
-    cap, frames = cv2.VideoCapture(str(FIXTURE)), []
-    while len(frames) < 4:
-        ok, img = cap.read()
-        if not ok:
-            break
-        for _ in range(14):  # spread the frames out a little
-            cap.grab()
-        frames.append(cv2.cvtColor(cv2.resize(img, (640, 640)), cv2.COLOR_BGR2RGB))
+    frames = []
+    for clip in (FIXTURE, FIXTURE.with_name("demo2.mp4")):
+        cap = cv2.VideoCapture(str(clip))
+        while len(frames) < (12 if clip == FIXTURE else 24):
+            ok, img = cap.read()
+            if not ok:
+                break
+            for _ in range(14):  # spread the frames out a little
+                cap.grab()
+            frames.append(cv2.cvtColor(cv2.resize(img, (640, 640)), cv2.COLOR_BGR2RGB))
     x = torch.from_numpy(np.stack(frames)).permute(0, 3, 1, 2).float() / 255
 
     a, b = ref(x), ort(x)

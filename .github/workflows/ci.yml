@@ -53,3 +53,4 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-dfine-${{ hashFiles('src/scs/perception/detect_dfine.py') }}
       - run: uv run --no-sync pytest -m data tests/perception/test_detect_onnx_parity.py -s
+      - run: uv run --no-sync scripts/gpu_bench.sh --dry-run --out gpu_bench.json && cat gpu_bench.json  # CPU dry run of the one-command GPU benchmark

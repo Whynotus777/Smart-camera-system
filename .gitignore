@@ -30,3 +30,4 @@ task_log.jsonl
 auto.crt
 auto.key
 state/
+gpu_bench.json
