@@ -117,6 +117,11 @@ class EventLog:
         self.db.execute("UPDATE clips SET status=?, error=?, updated=? WHERE event_id=?",
                         ("failed" if final else "pending", error[:500], time.time(), event_id))
 
+    def clip_quarantined(self, event_id: str, reason: str, path: Path) -> None:
+        """A face survived the blur: the clip sits in quarantine for good and is never retried or uploaded."""
+        self.db.execute("UPDATE clips SET status='quarantined', error=?, path=?, updated=? WHERE event_id=?",
+                        (reason[:500], str(path), time.time(), event_id))
+
     def clip_counts(self) -> dict[str, int]:
         return dict(self.db.execute("SELECT status, COUNT(*) FROM clips GROUP BY status").fetchall())
 

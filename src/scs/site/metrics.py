@@ -64,6 +64,8 @@ def render(s: dict[str, Any]) -> str:
             g("scs_camera_events_1h", "Events in the last hour, by type.", n, type=typ, **k)
     for status, n in s["clips"].items():
         g("scs_clips", "Clips by status.", n, status=status)
+    g("scs_clips_quarantined_total", "Clips held back because a face survived the blur (post-blur audit).",
+      s["clips"].get("quarantined", 0), "counter")
     up = s["upload"]
     if up["backend"] != "off":
         g("scs_upload_age_seconds", "Seconds since the upload role's last pass.", up.get("age_s"))

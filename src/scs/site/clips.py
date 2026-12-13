@@ -23,6 +23,7 @@ from pathlib import Path
 from scs.app.evidence import atomic_ffmpeg
 from scs.app.source import FFPROBE
 from scs.contracts import Event
+from scs.site.audit import Audit, Quarantined, audit_clip
 from scs.site.blur import MODEL_PATH, FaceBlurrer, HwVideoError, YuNetFaces, blur_video, video_stream
 from scs.site.blur_people import PersonBoxes, StoredPeople
 from scs.site.config import StoreConfig
@@ -71,6 +72,10 @@ def clip_path(store_dir: Path, e: Event) -> Path:
     return store_dir / "clips" / day / f"{e.camera_id}_{e.event_id}.mp4"
 
 
+def quarantine_path(store_dir: Path, e: Event) -> Path:
+    return store_dir / "quarantine" / clip_path(store_dir, e).relative_to(store_dir / "clips")
+
+
 def manifest_path(store_dir: Path, ts: float) -> Path:
     return store_dir / "manifests" / f"{time.strftime('%Y-%m-%d', time.gmtime(ts))}.jsonl"
 
@@ -111,7 +116,8 @@ def read_manifest(paths: Iterable[Path]) -> list[dict]:
 
 
 def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable[[], FaceBlurrer],
-                video: VideoSelector, people: list | None = None) -> dict:
+                video: VideoSelector, people: list | None = None,
+                audit: Callable[[Path, list], Audit] | None = None) -> dict:
     """Cut, blur and return the manifest record of one clip; no unblurred bytes ever sit at its final path.
     A hardware decoder or encoder that fails on the clip costs nothing: it is redone on the CPU path."""
     out = clip_path(cfg.store_dir, e)
@@ -131,16 +137,31 @@ def export_clip(cfg: StoreConfig, e: Event, job: ClipJob, make_blurrer: Callable
 
         if blur:
             path = video.get()
+            used = blurrer()
             try:
-                blur_video(cut, out, blurrer(), path)
+                blur_video(cut, out, used, path)
             except HwVideoError as ex:
                 out.unlink(missing_ok=True)
-                blur_video(cut, out, blurrer(), CPU)  # a fresh blurrer: its hold state is per clip
+                used = blurrer()  # a fresh blurrer: its hold state is per clip
+                blur_video(cut, out, used, CPU)
                 video.demote(path, str(ex))  # only once the CPU path proved the clip, not the GPU, was fine
             cut.unlink()
+            p = cfg.privacy
+            res = (audit or (lambda c, t: audit_clip(c, t, p.audit_every, p.audit_conf, p.blur_work_side)))(
+                out, used.trail)
+            if res.faces:  # the last line of defence: a face survived, so the clip never reaches clips/
+                held = quarantine_path(cfg.store_dir, e)
+                held.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(out, held)
+                raise Quarantined(f"face survived the blur (confidence {res.worst:.2f} after {res.sampled} "
+                                  f"audited frames)", held, res)
         else:
             os.replace(cut, out)
-        return manifest_record(cfg, e, out, t0, t1, blur)
+        rec = manifest_record(cfg, e, out, t0, t1, blur)
+        if blur:
+            rec["audit"] = {"every": p.audit_every, "sampled": res.sampled, "frames": res.frames,
+                            "ms_per_frame": round(res.ms_per_frame, 1)}
+        return rec
     except BaseException:
         out.unlink(missing_ok=True)  # never leave an unblurred cut behind
         cut.unlink(missing_ok=True)
@@ -185,6 +206,9 @@ def process_due(cfg: StoreConfig, log: EventLog, now: float, say: Callable[[str]
                 append_manifest(manifest_path(cfg.store_dir, e.ts), rec)
                 log.clip_done(job.event_id, clip_path(cfg.store_dir, e))
                 done += 1
+            except Quarantined as q:
+                log.clip_quarantined(job.event_id, str(q), q.path)
+                say(f"[clips] QUARANTINED {job.event_id}: {q} -> {q.path}")
             except Exception as ex:  # noqa: BLE001 (one bad clip must not stop the queue)
                 final = job.attempts + 1 >= max_attempts
                 log.clip_failed(job.event_id, f"{type(ex).__name__}: {ex}", final)

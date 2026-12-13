@@ -86,6 +86,8 @@ class Privacy(_Cfg):
     blur_people: Literal["off", "dfine"] = "dfine"  # "dfine": also blur heads of people with no face found
     blur_people_conf: float = Field(default=0.25, gt=0, lt=1)  # person floor: low on purpose, misses leak
     blur_people_every: int = Field(default=1, ge=1, le=30)  # person detector runs every N frames
+    audit_every: int = Field(default=1, ge=1, le=300)  # post-blur audit: detector on every Nth frame
+    audit_conf: float = Field(default=0.5, gt=0, lt=1)  # a face this confident in the output quarantines it
     blur_hold_frames: int = Field(default=6, ge=0, le=60)  # frames a box stays blurred after its last hit
     # video recall floors (blur_video_eval.py) per variant: clean, ir, low_light, motion
     blur_min_video_recall_by_variant: dict[str, Annotated[float, Field(ge=0, le=1)]] = Field(

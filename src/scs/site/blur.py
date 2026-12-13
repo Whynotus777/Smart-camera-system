@@ -222,21 +222,30 @@ def plan_heads(people: list[tuple[Box, np.ndarray | None]], faces: list[Box]) ->
     return extra, whole
 
 
-# a smaller box this far inside a larger one, starting at its top, is the same person
-DUPLICATE_CONTAINED = 0.95
+SAME_PERSON_IOU = 0.7  # two person boxes this alike are one detection reported twice
+MAX_PERSON_ASPECT = 4.0  # no standing person is taller than this many widths: a taller box is two merged
+
+
+def iou(a: Box, b: Box) -> float:
+    """Intersection over union of two boxes."""
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    both = max(0, w) * max(0, h)
+    return both / max(1, a[2] * a[3] + b[2] * b[3] - both)
 
 
 def dedup_people(people: list[tuple[Box, np.ndarray | None]]) -> list[tuple[Box, np.ndarray | None]]:
-    """Drop a person box that merely repeats a smaller one: D-FINE and the live detector sometimes return a
-    second, taller box for one person, and that repeat has no face of its own, so it would be pixelated whole.
-    A person hidden behind another is kept, because the front person's box covers only about 0.9 of it."""
+    """Merge person boxes that are one detection reported twice (IoU >= 0.7), and drop a box over four
+    times taller than wide that wholly contains a smaller one (two people merged). Containment alone never
+    drops a box: a person behind another sits mostly inside the front person's box and stays, to be pixelated
+    whole if their head cannot be placed. Boxes of the two sources (D-FINE, the live detector) never meet in
+    a frame: StoredPeople answers from one or the other."""
     kept: list[tuple[Box, np.ndarray | None]] = []
-    for person in sorted(people, key=lambda q: q[0][2] * q[0][3]):
-        box = person[0]
-        if not any(overlap(k[0], box) >= DUPLICATE_CONTAINED and abs(k[0][1] - box[1]) <= 0.1 * box[3]
-                   for k in kept):
+    for person in people:
+        if not any(iou(k[0], person[0]) >= SAME_PERSON_IOU for k in kept):
             kept.append(person)
-    return kept
+    return [p for p in kept if not (p[0][3] > MAX_PERSON_ASPECT * p[0][2]
+                                    and any(k is not p and overlap(k[0], p[0]) >= 0.95 for k in kept))]
 
 
 class FaceBlurrer:
@@ -254,6 +263,7 @@ class FaceBlurrer:
         self.hold_frames, self.pad = hold_frames, pad
         self.people, self.people_every = people, max(1, people_every)
         self.active: list[tuple[Box, int]] = []
+        self.trail: list[list[tuple[int, int, int, int]]] = []  # pixelated regions per frame, for the audit
         self.faces_seen = self.blanked = self.frames = self.head_fallbacks = self.whole_person_blurs = 0
 
     def __call__(self, bgr: np.ndarray) -> np.ndarray:
@@ -268,6 +278,7 @@ class FaceBlurrer:
         except Exception:  # noqa: BLE001 (whatever broke, no unblurred frame may leave)
             self.blanked += 1
             pixelate(bgr, (0, 0, bgr.shape[1], bgr.shape[0]), 0.0)
+            self.trail.append([(0, 0, bgr.shape[1], bgr.shape[0])])
             return bgr
         self.faces_seen += len(found)
         fresh = [padded(b, self.pad, bgr.shape) for b in found]
@@ -278,6 +289,8 @@ class FaceBlurrer:
         self.active = kept + [(b, self.hold_frames + 1) for b in found]
         for b, _ in self.active:
             pixelate(bgr, b, self.pad)
+        self.trail.append([(x0, y0, x1 - x0, y1 - y0) for x0, y0, x1, y1 in map(
+            lambda a: padded(a[0], self.pad, bgr.shape), self.active)])
         return bgr
 
 

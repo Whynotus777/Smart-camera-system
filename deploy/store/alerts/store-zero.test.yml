@@ -87,3 +87,17 @@ tests:
           - exp_labels: {severity: page, job: store-zero, instance: box1}
             exp_annotations:
               summary: "The status role of box1 is not answering scrapes"
+
+  - interval: 1m
+    input_series:
+      - series: 'scs_clips_quarantined_total{store="s"}'
+        values: '0 0 0 1 1 1 1'
+      - series: 'scs_clips_quarantined_total{store="t"}'
+        values: '0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StoreZeroClipQuarantined
+        exp_alerts:
+          - exp_labels: {severity: page, store: s}
+            exp_annotations:
+              summary: "A face survived the blur at s: a clip was quarantined and not uploaded"

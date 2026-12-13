@@ -48,7 +48,8 @@ def _day(name: str, fmt: str) -> float | None:
 
 def _clips(store_dir: Path) -> list[tuple[float, Path]]:
     """(UTC day start, path) for every clip, oldest first."""
-    days = [(day, d) for d in (store_dir / "clips").glob("*") if (day := _day(d.name, "%Y%m%d")) is not None]
+    dirs = [*(store_dir / "clips").glob("*"), *(store_dir / "quarantine").glob("*")]  # both age alike
+    days = [(day, d) for d in dirs if (day := _day(d.name, "%Y%m%d")) is not None]
     return sorted((day, p) for day, d in days for p in d.glob("*.mp4"))
 
 

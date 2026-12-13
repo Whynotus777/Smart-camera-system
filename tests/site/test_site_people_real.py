@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import pytest
 
-from scs.site.blur import MODEL_PATH, Box, FaceBlurrer, YuNetFaces
+from scs.site.blur import MODEL_PATH, Box, FaceBlurrer, YuNetFaces, dedup_people, overlap
 from scs.site.blur_people import PERSON_MODEL, PersonBoxes, StoredPeople
 from scs.site.config import Privacy
 
@@ -139,10 +139,8 @@ def flat(img: np.ndarray, box: Box) -> float:
     return float((r[:, 1:] == r[:, :-1]).all(axis=2).mean())
 
 
-def test_a_head_hidden_behind_another_person_gets_the_whole_person_blurred(
-    faces: YuNetFaces, people: PersonBoxes
-) -> None:
-    """Person B stands behind person A so that B's head is under A's; the live tracker still counts B."""
+def hidden_scene(faces: YuNetFaces, people: PersonBoxes) -> tuple[np.ndarray, Box, Box, Box]:
+    """Person B stands behind person A so that B's head is under A's: scene, A's box, B's box, B below A."""
     back, front = cv2.imread(str(FIGURES[1])), cv2.imread(str(FIGURES[0]))
     (b_box, _), (ax, ay, aw, ah) = people(back)[0], people(front)[0][0]
     bust = front[ay : ay + int(ah * 0.62), ax : ax + aw]  # the front person from the waist up
@@ -151,8 +149,28 @@ def test_a_head_hidden_behind_another_person_gets_the_whole_person_blurred(
     x0, y0 = hx + hw // 2 - bust.shape[1] // 2 + 8, max(0, hy - 8)
     scene[y0 : y0 + bust.shape[0], x0 : x0 + bust.shape[1]] = bust
     a_box = (x0, y0, bust.shape[1], bust.shape[0])
-    visible = (b_box[0], y0 + bust.shape[0], b_box[2], b_box[1] + b_box[3] - y0 - bust.shape[0])  # B below A
+    visible = (b_box[0], y0 + bust.shape[0], b_box[2], b_box[1] + b_box[3] - y0 - bust.shape[0])
+    return scene, a_box, b_box, visible
+
+
+@pytest.mark.parametrize("sticks_out", [0, 4], ids=["as-detected", "0.96-inside"])
+def test_a_head_hidden_behind_another_person_gets_the_whole_person_blurred(
+    faces: YuNetFaces, people: PersonBoxes, sticks_out: int
+) -> None:
+    """The tracker counts B; however much of A's box lies inside B's, B is not dropped as a duplicate."""
+    scene, a_box, b_box, visible = hidden_scene(faces, people)
+    if sticks_out:  # A's box moved so that only 4 px of it lie outside B's: containment well above 0.95
+        a_box = (b_box[0] + sticks_out, a_box[1], b_box[2], a_box[3])
+    assert sticks_out == 0 or overlap(a_box, b_box) >= 0.95
     both = FaceBlurrer(faces, people=lambda _: [(a_box, None), (b_box, None)])
     out = both(scene.copy())
     assert both.whole_person_blurs == 1, "the hidden person was not pixelated whole"
     assert flat(out, visible) > 0.8 > 2 * flat(scene, visible)  # pixelated into blocks, not a photo any more
+
+
+def test_duplicate_detections_merge_but_containment_alone_drops_nothing() -> None:
+    standing, front = (100, 0, 60, 180), (100, 0, 60, 90)
+    assert dedup_people([(standing, None), ((102, 2, 58, 178), None)]) == [(standing, None)]  # one person
+    assert len(dedup_people([(standing, None), (front, None)])) == 2  # inside the other, plausible: both stay
+    tall = (90, 0, 100, 450)  # taller than 4 widths, wholly around a smaller person: two merged
+    assert dedup_people([(tall, None), ((100, 0, 60, 180), None)]) == [((100, 0, 60, 180), None)]

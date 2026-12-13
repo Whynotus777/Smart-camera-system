@@ -43,3 +43,9 @@ groups:
         labels: {severity: page}
         annotations:
           summary: "The status role of {{ $labels.instance }} is not answering scrapes"
+
+      - alert: StoreZeroClipQuarantined
+        expr: increase(scs_clips_quarantined_total[1h]) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "A face survived the blur at {{ $labels.store }}: a clip was quarantined and not uploaded"
