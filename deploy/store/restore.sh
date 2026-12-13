@@ -8,6 +8,7 @@
 # camera URLs from the vault: it never goes in git), and optionally standby.yaml (else --peer builds one) and
 # scs-site.tar (`docker save` of the image, so the box needs no registry or build). --dry-run only prints.
 # SCS_ROOT prefixes /etc and /srv, SCS_CONFIG_DIR is where configs go (both for testing the script itself).
+# SCS_SERVICES limits a primary to those compose services (CI has no GPU, so it skips `live`).
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -87,8 +88,8 @@ say "validating $NAME.yaml, then starting"
 run "${COMPOSE[@]}" run --rm --no-deps status validate "configs/stores/$NAME.yaml"
 if ((STANDBY)); then run "${COMPOSE[@]}" --profile standby up -d standby status
 else
-  nvidia-smi >/dev/null 2>&1 || ((DRY)) || echo "warning: no NVIDIA driver: the live role will not start" >&2
-  run "${COMPOSE[@]}" up -d
+  [[ -n ${SCS_SERVICES:-} ]] || nvidia-smi >/dev/null 2>&1 || ((DRY)) || echo "warning: no NVIDIA driver: the live role will not start" >&2
+  run "${COMPOSE[@]}" up -d ${SCS_SERVICES:-}
 fi
 lap start
 

@@ -3,7 +3,10 @@
 # Run from the repo root: SCS_STORE=store-zero docker compose -f deploy/store/compose.yaml up -d
 x-role: &role
   image: scs-site:${SCS_TAG:-latest}
-  build: {context: ../.., dockerfile: deploy/store/Dockerfile}
+  build:  # SCS_BASE / SCS_ENGINE_DEPS let CI build a CPU image (no NVIDIA base, no engine-build packages)
+    context: ../..
+    dockerfile: deploy/store/Dockerfile
+    args: {BASE: "${SCS_BASE:-nvcr.io/nvidia/pytorch:25.03-py3}", ENGINE_DEPS: "${SCS_ENGINE_DEPS-transformers onnx}"}
   network_mode: host
   restart: unless-stopped
   env_file: [/etc/scs/store.env]

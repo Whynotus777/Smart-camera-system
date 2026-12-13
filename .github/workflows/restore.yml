@@ -1,0 +1,14 @@
+name: restore
+on:
+  pull_request:
+    paths: ["deploy/store/**", "src/scs/site/**", "configs/stores/**", ".github/workflows/restore.yml"]
+jobs:
+  restore:  # deploy/store/restore.sh on a cold runner with Docker, for both roles; the job summary has the times
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {role: [primary, standby]}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: deploy/store/ci_restore.sh ${{ matrix.role }}
