@@ -3,8 +3,10 @@
 # Multi-stage: the compiler toolchain stays in the build stages; the runtime is l4t-base and carries only ffmpeg, nvmpi,
 # Python and the app. It builds on any arm64 host (nvmpi links against stubs); decoding itself only works on a Jetson,
 # run with `--runtime nvidia`, which mounts the real libnvv4l2 / libnvbufsurface from the host's L4T.
-ARG BUILD_BASE=nvcr.io/nvidia/l4t-jetpack:r36.4.0
-ARG RUNTIME_BASE=nvcr.io/nvidia/l4t-base:r36.2.0
+# Both bases and the uv image are pinned by digest, and every Python package by hash (requirements-jetson*.txt, from
+# uv.lock via lock_jetson.sh), so two builds of one commit differ only by what apt serves for the unpinned apt installs.
+ARG BUILD_BASE=nvcr.io/nvidia/l4t-jetpack:r36.4.0@sha256:34ccf0f3b63c6da9eee45f2e79de9bf7fdf3beda9abfd72bbf285ae9d40bb673
+ARG RUNTIME_BASE=nvcr.io/nvidia/l4t-base:r36.2.0@sha256:4646e1dd2f26e8de5f2f8776bb02a403bef0148fd7e4d860f836bb858fc5b1cd
 # Known-good sources: the jetson-ffmpeg master and ffmpeg release/7.1 heads that built and listed hevc_nvmpi (34a43af).
 ARG JETSON_FFMPEG_SHA=64df5aa2eead76bfc749359481585dea1c582237
 ARG FFMPEG_SHA=3ceaa28d062bc62f3100bd85a44f2cfdb7effea2
@@ -36,20 +38,20 @@ FROM ${BUILD_BASE} AS torch
 ARG TORCH_WHEEL=https://pypi.jetson-ai-lab.io/jp6/cu126/+f/62a/1beee9f2f1470/torch-2.8.0-cp310-cp310-linux_aarch64.whl
 ARG TORCH_SHA256=62a1beee9f2f147076a974d2942c90060c12771c94740830327cae705b2595fc
 ARG WITH_TORCH=1
-COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.7@sha256:629240833dd25d03949509fc01ceff56ae74f5e5f0fd264da634dd2f70e9cc70 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python
 RUN apt-get update && apt-get install -y -q --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/python && uv venv --python 3.10 /opt/venv  # /opt/python stays empty: uv uses the base image's own 3.10
 RUN if [ "$WITH_TORCH" = 1 ]; then \
         curl -fsSL "$TORCH_WHEEL" -o /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && echo "$TORCH_SHA256  /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl" | sha256sum -c - \
-        && uv pip install --python /opt/venv --no-cache /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl; \
+        && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl && rm -f /tmp/torch-2.8.0-cp310-cp310-linux_aarch64.whl; \
     fi
 ARG TORCHVISION_WHEEL=https://pypi.jetson-ai-lab.io/jp6/cu126/+f/907/c4c1933789645/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl
 ARG TORCHVISION_SHA256=907c4c1933789645ebb20dd9181d40f8647978e6bd30086ae7b01febb937d2d1
 RUN if [ "$WITH_TORCH" = 1 ]; then \
         curl -fsSL "$TORCHVISION_WHEEL" -o /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
         && echo "$TORCHVISION_SHA256  /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl" | sha256sum -c - \
-        && uv pip install --python /opt/venv --no-cache pillow && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
+        && uv pip install --python /opt/venv --no-cache --no-deps /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl \
         && rm -f /tmp/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl; \
     fi
 
@@ -106,7 +108,7 @@ COPY --from=ffmpeg /src/jetson-ffmpeg/stubs /opt/jetson-stubs
 ENV PATH=/opt/ffmpeg/bin:$PATH LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib
 RUN ldconfig
 
-COPY --from=ghcr.io/astral-sh/uv:0.7 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.7@sha256:629240833dd25d03949509fc01ceff56ae74f5e5f0fd264da634dd2f70e9cc70 /uv /usr/local/bin/uv
 COPY --from=torch /opt/python /opt/python
 COPY --from=torch /opt/venv /opt/venv
 COPY --from=cudalibs /out/ /usr/local/cuda/lib64/
@@ -118,9 +120,13 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY configs ./configs
 ENV UV_PYTHON_INSTALL_DIR=/opt/python VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 TZ=UTC
-ARG ENGINE_DEPS="transformers onnx onnxruntime nvidia-ml-py"
-# transformers + onnx export the detector and onnxruntime is its fallback backend; TensorRT's python module comes from JetPack
-RUN uv pip install --python /opt/venv --no-cache -e ".[perception,upload]" $ENGINE_DEPS \
+ARG WITH_TORCH=1
+# Hash-checked requirements: with torch also the detector export/run packages (transformers, onnx, onnxruntime, nvidia-ml-py);
+# the standby image gets only the recorder's. TensorRT's python module is copied in above.
+COPY deploy/store/requirements-jetson.txt deploy/store/requirements-jetson-lean.txt /tmp/
+RUN f=requirements-jetson-lean.txt; [ "$WITH_TORCH" = 1 ] && f=requirements-jetson.txt; \
+    uv pip install --python /opt/venv --no-cache --no-deps --require-hashes -r "/tmp/$f" \
+    && uv pip install --python /opt/venv --no-cache --no-deps -e . && rm -f /tmp/requirements-jetson*.txt \
     && python -m scs.site fetch-models  # the pinned face-blur detector (checked by sha256)
 
 ENTRYPOINT ["python", "-m", "scs.site"]

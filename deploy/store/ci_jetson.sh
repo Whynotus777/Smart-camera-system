@@ -21,7 +21,7 @@ if ! build scs-site:jetson --build-arg WITH_TORCH=1; then
   exit 1
 fi
 built=$((SECONDS - t0))
-lean=""; build scs-site:jetson-notorch --build-arg WITH_TORCH=0 --build-arg ENGINE_DEPS= && lean=$(mb scs-site:jetson-notorch)
+lean=""; build scs-site:jetson-notorch --build-arg WITH_TORCH=0 && lean=$(mb scs-site:jetson-notorch)
 ff() {  # the stubs stand in for the L4T libraries a real Jetson mounts, so ffmpeg can start and list its codecs
   docker run --rm -e LD_LIBRARY_PATH=/usr/local/lib:/opt/ffmpeg/lib:/opt/jetson-stubs --entrypoint ffmpeg scs-site:jetson -hide_banner "$@" 2>&1
 }
@@ -37,6 +37,8 @@ selfcheck=$("$REPO/scripts/orin_selfcheck.sh" --dry-run --out /tmp/orin_selfchec
 selfcheck_ok=0; [[ $selfcheck_rc == 0 ]] && grep -q "no-stubs *PASS" <<<"$selfcheck" && selfcheck_ok=1
 tv=$(run_py "import torchvision, torch; print('torchvision', torchvision.__version__, 'imports')")
 torch_ok=0; [[ $torch == torch*imports* && $tv == torchvision*imports* && $deps == *imports* && $trt == tensorrt*imports* && $selfcheck_ok == 1 && $lean_trt == *ModuleNotFoundError* ]] && torch_ok=1
+report=$(python3 "$REPO/deploy/store/image_report.py" "$REPO/deploy/store/image_baseline.json" \
+  with-torch=scs-site:jetson standby=scs-site:jetson-notorch 2>&1); size_rc=$?  # fails past 2% from the recorded baseline
 name=$(grep -oE "hevc_nv(v4l2dec|mpi)" <<<"$dec" | head -1 || true)
 FENCE='```'
 {
@@ -49,8 +51,9 @@ FENCE='```'
   echo "| before: single stage on l4t-jetpack, python 3.11, no torch (34a43af) | 10565 MB |"
   echo "| now: multi-stage on l4t-base, with torch | $(mb scs-site:jetson) MB |"
   echo "| now: multi-stage on l4t-base, without torch (standby; no TensorRT, it never runs detection) | ${lean:-build failed} MB (2117 MB when it carried TensorRT, eea6cde) |"
+  echo; echo "Image size gate (deploy/store/image_report.py, baseline image_baseline.json): rc=$size_rc"; echo "$report"
   echo; echo "ffmpeg decoders in the image:"; echo "$FENCE"; echo "$dec"; echo "$FENCE"
   echo "ffmpeg encoders in the image:"; echo "$FENCE"; echo "$enc"; echo "$FENCE"
   echo "PASS means the build works and the decoder is compiled in. It does not mean decoding works: that needs a Jetson (run with --runtime nvidia). Not tested here."
 } | tee -a "$SUMMARY"
-[[ -n $name && $torch_ok == 1 ]]
+[[ -n $name && $torch_ok == 1 && $size_rc == 0 ]]
