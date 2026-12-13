@@ -35,8 +35,11 @@ class _Out:
 def render(s: dict[str, Any]) -> str:
     o = _Out(s["store_id"])
     g = o.gauge
-    g("scs_store_healthy", "1 when every camera is fresh and clocks are within 1 s (the /healthz answer).",
-      s["healthy"])
+    g(
+        "scs_store_healthy",
+        "1 when every camera is fresh and clocks are within 1 s (the /healthz answer).",
+        s["healthy"],
+    )
     g("scs_alerts", "Alerts that need a person.", len(s["alerts"]))
     for a in s["alerts"]:
         g("scs_alert_active", "1 for each alert that is firing, by key.", 1, key=a["key"])
@@ -53,27 +56,65 @@ def render(s: dict[str, Any]) -> str:
         g("scs_camera_recording_age_seconds", "Age of the newest segment.", cam["recording_age_s"], **k)
         g("scs_camera_decode_fps", "Frames per second the live role decodes.", cam["decode_fps"], **k)
         g("scs_camera_reconnects", "RTSP reconnects since the live role started.", cam["reconnects"], **k)
-        g("scs_camera_reconnects_total", "RTSP reconnects since the live role started.", cam["reconnects"],
-          "counter", **k)
-        g("scs_camera_decode_errors_total", "Ingest errors since the live role started.", cam.get("errors"),
-          "counter", **k)
-        g("scs_camera_frames_dropped_total", "Frames dropped by the ingest queue since the live role began.",
-          cam.get("dropped"), "counter", **k)
+        g(
+            "scs_camera_reconnects_total",
+            "RTSP reconnects since the live role started.",
+            cam["reconnects"],
+            "counter",
+            **k,
+        )
+        g(
+            "scs_camera_decode_errors_total",
+            "Ingest errors since the live role started.",
+            cam.get("errors"),
+            "counter",
+            **k,
+        )
+        g(
+            "scs_camera_frames_dropped_total",
+            "Frames dropped by the ingest queue since the live role began.",
+            cam.get("dropped"),
+            "counter",
+            **k,
+        )
         g("scs_camera_clock_drift_seconds", "Camera clock minus box clock.", cam["clock_drift_s"], **k)
         for typ, n in (cam["events_1h"] or {}).items():
             g("scs_camera_events_1h", "Events in the last hour, by type.", n, type=typ, **k)
     for status, n in s["clips"].items():
         g("scs_clips", "Clips by status.", n, status=status)
-    g("scs_clips_quarantined_total", "Clips held back because a face survived the blur (post-blur audit).",
-      s["clips"].get("quarantined", 0), "counter")
+    g(
+        "scs_clips_quarantined_total",
+        "Clips held back because a face survived the blur (post-blur audit).",
+        s["clips"].get("quarantined", 0),
+        "counter",
+    )
     shelf = s.get("shelf_events") or {}
     for action in ("pickup", "put_back", "touch"):  # every type always present, so 'no events' is visible
-        g("scs_shelf_events_total", "Classified shelf reaches since the event log began (pruning keeps it).",
-          shelf.get(action, 0), "counter", type=action)
+        g(
+            "scs_shelf_events_total",
+            "Classified shelf reaches since the event log began (pruning keeps it).",
+            shelf.get(action, 0),
+            "counter",
+            type=action,
+        )
+    for u in s.get("shelf_unresolved") or []:
+        g(
+            "scs_shelf_unresolved_total",
+            "Shelf reaches dropped with no event (fail closed), by camera, zone, reason.",
+            u["count"],
+            "counter",
+            camera=u["camera"],
+            zone=u["zone"],
+            reason=u["reason"],
+        )
     g("scs_store_open", "1 inside the store's configured opening hours, else 0.", int(s.get("open", True)))
     q = s.get("quarantine") or {}
-    g("scs_quarantine_purged_total", "Quarantined clips purged after their short retention.",
-      q.get("purged_total"), "counter")
+    g(
+        "scs_quarantine_purged_total",
+        "Quarantined clips purged after their short retention.",
+        q.get("purged_total"),
+        "counter",
+    )
     g("scs_quarantine_clips", "Clips currently held in quarantine.", q.get("count"))
     g("scs_quarantine_bytes", "Bytes currently held in quarantine.", q.get("bytes"))
     up = s["upload"]

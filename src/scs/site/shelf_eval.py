@@ -1,5 +1,6 @@
-"""Synthetic shelf-interaction eval in two views: front-on (a generated figure, not a real person) and
-overhead (a drawn head and shoulders leaning over deep-stacked shelf tops, with glare and lighting steps).
+"""Synthetic shelf-interaction eval in three views: front-on (a generated figure, not a real person),
+overhead (a drawn head and shoulders leaning over deep-stacked shelf tops, with glare and lighting steps),
+and overhead_linger (the same, with the shopper staying over the shelf for 0-2 s after each reach).
 Each view scores pose and box+motion paths for precision, recall and cost per frame."""
 
 from __future__ import annotations
@@ -79,6 +80,8 @@ class Scene:
         )
 
     zones = ZONES
+    linger = False  # only the lingering overhead scene sets it
+    side = 0
 
     def person_x(self, rng: np.random.Generator, zone: StoreZone | None = None) -> int:
         return int(0.60 * W) + int(rng.integers(0, 30))
@@ -181,6 +184,8 @@ class OverheadScene(Scene):
         }
         self.shirt = tuple(int(c) for c in rng.integers(40, 200, 3))
         self.lean = 0.0
+        self.linger = False  # the shopper stays leaned over the shelf after the hand has left
+        self.side = 0  # -1 / +1: the shelf the shopper is reaching into (left / right)
         self.glare: tuple[int, int] | None = None
         self.light = 1.0
 
@@ -230,8 +235,10 @@ class OverheadScene(Scene):
         box, kps = None, []
         if person_x is not None:
             sx, sy = self.shoulder(person_x)
-            self.lean = 0.5 * self.lean + 0.5 * (1.0 if hand is not None else 0.0)
+            self.lean = 0.5 * self.lean + 0.5 * (1.0 if hand is not None or self.linger else 0.0)
             cy = sy - int(95 * self.lean)  # leaning in: the head and shoulders cover the shelf front
+            if self.linger:  # leaning over the shelf just reached: head and shoulders cover its inner part
+                sx += self.side * 62
             cv2.ellipse(img, (sx, cy), (62, 26), 0, 0, 360, self.shirt, -1)
             cv2.circle(img, (sx, cy - 6), 21, (45, 40, 38), -1)  # top of the head: hair, never a face
             x1, y1, x2, y2 = sx - 62, cy - 27, sx + 62, min(H, cy + 26)
@@ -268,17 +275,24 @@ class OverheadScene(Scene):
         return np.clip(noisy, 0, 255).astype(np.uint8), box, kps
 
 
-SCENES = {"front": Scene, "overhead": OverheadScene}
+class LingeringScene(OverheadScene):
+    """Overhead, where the shopper keeps head and shoulders over the shelf for 0-2 s after each reach."""
+
+    def linger_frames(self, rng: np.random.Generator) -> int:
+        return int(rng.integers(0, 2 * int(FPS) + 1))
 
 
-def episodes(seed: int, n: int, view: str = "front"):  # noqa: ANN201 (a generator of frames and the truth they carry)
+SCENES = {"front": Scene, "overhead": OverheadScene, "overhead_linger": LingeringScene}
+
+
+def episodes(seed: int, n: int, view: str = "front", scripted: list | None = None):  # noqa: ANN201 (a generator of frames and the truth they carry)
     """Frames (ts, image, person box, keypoints) for n reaches, and their ground truth."""
     rng = np.random.default_rng(seed)
     scene = SCENES[view](rng)
     truth: list[Truth] = []
     frames = []
     t = 0.0
-    for _ in range(n):
+    for k in range(n):
         z = scene.zones[int(rng.integers(0, 2))]
         slots = scene.slots[z.id]
         full = [i for i, s in enumerate(slots) if s is not None]
@@ -291,16 +305,22 @@ def episodes(seed: int, n: int, view: str = "front"):  # noqa: ANN201 (a generat
         sw, sh = scene.slot_size(z)
         target = (sx + sw // 2, sy + sh // 2)
         px = scene.person_x(rng, z)
+        scene.side = -1 if z.id == "s1" else 1
         held = sprite(rng, sw, sh) if kind == "put_back" else None
         shift = (0, 0)
         steps = [("idle", None)] * 5 + [("in", k / 4) for k in range(1, 5)] + [("hold", 1.0)] * 4
-        steps += [("out", 1 - k / 4) for k in range(1, 5)] + [("idle", None)] * 6
+        steps += [("out", 1 - k / 4) for k in range(1, 5)]
+        linger = getattr(scene, "linger_frames", lambda _: 0)(rng)
+        if scripted is not None:  # replay the same reaches with a chosen lingering time per reach
+            linger = scripted[k]
+        steps += [("linger", None)] * linger + [("idle", None)] * 6
         t_start = t_end = None
         for phase, frac in steps:
             if phase == "hold" and frac == 1.0 and kind == "pickup" and slots[i] is not None:
                 held, slots[i] = slots[i], None
             if phase == "out" and kind == "put_back" and held is not None:
                 slots[i], held = held, None
+            scene.linger = phase == "linger"
             hand = None
             if frac is not None:
                 start = scene.shoulder(px)

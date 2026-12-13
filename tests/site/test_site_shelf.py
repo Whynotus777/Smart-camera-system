@@ -9,10 +9,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
+from test_site_live import FakeDetector
 
 from scs.contracts import Event, EventType
 from scs.site.config import Hours, StoreConfig, StoreZone, check
 from scs.site.eventlog import EventLog
+from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
 from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, ShelfChange, align, classify
 from scs.site.shelf_eval import ZONES, evaluate, sprite
@@ -28,6 +30,10 @@ GATES = {
     "overhead": {
         "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
         "motion": {"pickup": (0.6, 0.15), "put_back": (0.6, 0.1), "touch": (0.9, 0.1)},
+    },
+    "overhead_linger": {  # shopper stays over the shelf 0-2 s after the reach: same targets as overhead pose
+        "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
+        "motion": {"pickup": (0.6, 0.15), "put_back": (0.6, 0.1), "touch": (0.7, 0.1)},
     },
 }
 
@@ -117,7 +123,7 @@ def test_metrics_count_shelf_events_by_type_and_show_zero_types() -> None:
     assert 'scs_shelf_events_total{store="s",type="touch"} 0' in text
 
 
-@pytest.fixture(scope="module", params=["front", "overhead"])
+@pytest.fixture(scope="module", params=["front", "overhead", "overhead_linger"])
 def report(request: pytest.FixtureRequest) -> dict:
     return evaluate(seed=7, n=60, view=request.param)
 
@@ -227,7 +233,8 @@ def test_a_reach_waits_for_the_zone_to_clear_of_people_and_is_dropped_if_it_neve
             out += change.update(img, set(), [], occluded={z.id})
         for _ in range(6):
             out += change.update(img, set(), [])
-        assert len(out) == expect and change.dropped == 1 - expect
+        assert len(out) == expect
+        assert change.dropped == ({(z.id, "never_cleared"): 1} if expect == 0 else {})
 
 
 def test_a_reach_with_no_clean_view_from_before_it_is_dropped_not_guessed() -> None:
@@ -237,4 +244,30 @@ def test_a_reach_with_no_clean_view_from_before_it_is_dropped_not_guessed() -> N
     out = change.update(img, {z.id}, [reach_event(z.id)])  # the zone was never seen quiet
     for _ in range(6):
         out += change.update(img, set(), [])
-    assert out == [] and change.dropped == 1
+    assert out == [] and change.dropped == {(z.id, "no_before_view"): 1}
+
+
+def test_unresolved_reaches_reach_metrics_by_camera_zone_and_reason(cfg: StoreConfig, tmp_path) -> None:
+    svc = LiveService(cfg, FakeDetector(), tracker_factory(cfg), None, EventLog(cfg.store_dir / "e.sqlite"))
+    cam = next(iter(svc.cams.values()))
+    cam.change.drop("s1", "never_cleared")
+    snap = svc.snapshot()
+    assert snap["shelf_unresolved"] == [
+        {"camera": cam.cam.camera_id, "zone": "s1", "reason": "never_cleared", "count": 1}
+    ]
+    text = render(
+        {
+            "store_id": "s",
+            "healthy": 1,
+            "alerts": [],
+            "live_snapshot_age_s": None,
+            "disk": {"used_pct": 1, "free_gb": 1, "evict_above_pct": 90},
+            "clock": {"ntp_offset_s": 0, "ntp_synced": True},
+            "cameras": [],
+            "clips": {},
+            "upload": {"backend": "off"},
+            "shelf_unresolved": snap["shelf_unresolved"],
+        }
+    )
+    label = 'camera="' + cam.cam.camera_id + '",zone="s1",reason="never_cleared"'
+    assert "scs_shelf_unresolved_total{" in text and label in text

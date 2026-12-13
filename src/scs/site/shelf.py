@@ -24,13 +24,13 @@ MOTION_SOURCE = "scs.site.shelf.motion@1"
 Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
 DIFF_LEVEL = 30  # grey levels a pixel must change by to count as changed (after a 5 px blur)
-TOUCH_MAX = 0.012  # changed share of the zone below which nothing was moved
+TOUCH_MAX = 0.010  # changed share of the zone below which nothing was moved
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
 STRUCTURE_LEVEL = 20.0  # smeared gradient change a changed pixel needs nearby: brighter alone is not moved
 MAX_WAIT = 30  # frames a reach waits for its zone to clear of people before it is dropped, never guessed
-OCCLUDED_SHARE = 0.05  # share of a zone a person box must cover to count as blocking its view
+OCCLUDED_SHARE = 0.02  # share of a zone a person box must cover to count as blocking its view
 REACH = 8  # px of camera nudge the alignment searches either way
 
 
@@ -183,7 +183,9 @@ class ShelfChange:
     pending: list[_Pending] = field(default_factory=list)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
     running: list[Future[Event]] = field(default_factory=list)
-    dropped: int = 0  # reaches whose zone never cleared: no event was recorded
+    dropped: dict[tuple[str, str], int] = field(
+        default_factory=dict
+    )  # (zone, reason) -> reaches with no event
 
     def update(
         self, img: np.ndarray, busy: set[str], closed: Sequence[Event], occluded: Collection[str] = ()
@@ -212,7 +214,7 @@ class ShelfChange:
             p.quiet = 0 if zid in busy else p.quiet + 1
             p.waited += zid in busy
             if p.waited > MAX_WAIT:
-                self.dropped += 1
+                self.drop(zid, "never_cleared")
                 if not any(q is not p and q.event.zone_id == zid for q in self.pending):
                     self.before.pop(zid, None)
                 continue
@@ -225,7 +227,7 @@ class ShelfChange:
                 before = self.before.get(zid)
             after = crop(img, by_id[zid], MARGIN)
             if before is None or before.shape != after.shape:  # no clean view from before the reach: no event
-                self.dropped += 1
+                self.drop(zid, "no_before_view")
                 continue
             job = (p.event, by_id[zid], before, after, zone_mask(by_id[zid], w, h))
             if self.pool is None:
@@ -236,6 +238,9 @@ class ShelfChange:
         out += [f.result() for f in self.running if f.done()]
         self.running = [f for f in self.running if not f.done()]
         return out
+
+    def drop(self, zone: str, reason: str) -> None:
+        self.dropped[(zone, reason)] = self.dropped.get((zone, reason), 0) + 1
 
     def _finish(
         self, e: Event, z: StoreZone, before: np.ndarray, after: np.ndarray, mask: np.ndarray

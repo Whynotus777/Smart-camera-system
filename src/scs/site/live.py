@@ -57,24 +57,34 @@ class CameraState:
 class LiveService:
     """Frame batches in, events out. Pure wiring, so tests drive it with fake detectors and pose backends."""
 
-    def __init__(self, cfg: StoreConfig, detector: Detector, tracker_factory: Callable[[], Tracker],
-                 estimator: TopDownPoseEstimator | None, log: EventLog) -> None:
+    def __init__(
+        self,
+        cfg: StoreConfig,
+        detector: Detector,
+        tracker_factory: Callable[[], Tracker],
+        estimator: TopDownPoseEstimator | None,
+        log: EventLog,
+    ) -> None:
         self.cfg, self.detector, self.estimator, self.log = cfg, detector, estimator, log
         self.tracker_factory = tracker_factory
         self.shelf_pool = ThreadPoolExecutor(1, "shelf")  # before/after classification, off the frame loop
+        self.unresolved: dict[tuple[str, str, str], int] = {}  # (camera, zone, reason) -> dropped reaches
         self.gate_types = frozenset(cfg.interaction.zone_types)
         self.cams = {c.camera_id: self._fresh(c, 0) for c in cfg.cameras if c.analytics}
 
     def _fresh(self, cam: StoreCamera, epoch: int) -> CameraState:
         zones = list(cam.zones)
         pose_on, ic = cam.pose and self.estimator is not None, self.cfg.interaction  # no pose: box + motion
-        return CameraState(cam, 1.0 / self.cfg.profile(cam).main_stream.fps, self.tracker_factory(),
-                           LivePoseSmoother() if pose_on else None,
-                           ShelfInteractionDetector(cam.camera_id, zones, ic, epoch) if pose_on else None,
-                           None if pose_on else MotionInteractionDetector(cam.camera_id, zones, ic, epoch),
-                           ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version,
-                                       pool=self.shelf_pool),
-                           ZoneDwell(cam.camera_id, zones, epoch))
+        return CameraState(
+            cam,
+            1.0 / self.cfg.profile(cam).main_stream.fps,
+            self.tracker_factory(),
+            LivePoseSmoother() if pose_on else None,
+            ShelfInteractionDetector(cam.camera_id, zones, ic, epoch) if pose_on else None,
+            None if pose_on else MotionInteractionDetector(cam.camera_id, zones, ic, epoch),
+            ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version, pool=self.shelf_pool),
+            ZoneDwell(cam.camera_id, zones, epoch),
+        )
 
     def due(self, ref: FrameRef) -> bool:
         """Should this frame be analysed? Handles reconnects (new epoch) and the detect-rate throttle."""
@@ -85,6 +95,7 @@ class LiveService:
             if st.epoch >= 0:  # a reconnect is a discontinuity: close what was open, restart tracks
                 self.commit(self._closing(st))
                 counts = st.counts
+                self._take_unresolved(ref.camera_id, st)
                 st = self.cams[ref.camera_id] = self._fresh(st.cam, ref.epoch)
                 st.counts = counts
             st.epoch = ref.epoch
@@ -103,8 +114,9 @@ class LiveService:
             st = self.cams[ref.camera_id]
             tracks = st.tracker.update(dets, img)
             floor = self.cfg.privacy.blur_people_conf  # clip export blurs heads from these, empty frames too
-            self.log.add_people(ref.camera_id, ref.ts, ref.width, ref.height,
-                                [d.bbox for d in dets if d.score >= floor])
+            self.log.add_people(
+                ref.camera_id, ref.ts, ref.width, ref.height, [d.bbox for d in dets if d.score >= floor]
+            )
             events += st.dwell.update(ref.ts, tracks)
             st.counts["analysed"] += 1
             st.counts["detections"] += len(dets)
@@ -116,8 +128,9 @@ class LiveService:
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
             closed = st.shelf.update(ref, poses, tracks)
-            events += st.change.update(img, {zid for (_, zid) in st.shelf.visits}, closed,
-                                       covered_zones(st.cam.zones, tracks, ref))
+            events += st.change.update(
+                img, {zid for (_, zid) in st.shelf.visits}, closed, covered_zones(st.cam.zones, tracks, ref)
+            )
         self.commit(events)
         return events
 
@@ -125,8 +138,9 @@ class LiveService:
         """Gate to interaction zones, one batched pose call for all cameras, causal smoothing per camera."""
         if not items or self.estimator is None:
             return [[] for _ in items]
-        jobs = [(ref, img, gate_tracks(tracks, st.cam.zones, self.gate_types))
-                for st, ref, img, tracks in items]
+        jobs = [
+            (ref, img, gate_tracks(tracks, st.cam.zones, self.gate_types)) for st, ref, img, tracks in items
+        ]
         many = getattr(self.estimator, "estimate_many", None)
         raw = many(jobs) if many else [self.estimator.estimate(*j) for j in jobs]
         out = []
@@ -143,8 +157,11 @@ class LiveService:
     def commit(self, events: list[Event]) -> None:
         if not events:
             return
-        windows = {e.event_id: (e.data["clip_window"][0], e.data["clip_window"][1])
-                   for e in events if "clip_window" in e.data}
+        windows = {
+            e.event_id: (e.data["clip_window"][0], e.data["clip_window"][1])
+            for e in events
+            if "clip_window" in e.data
+        }
         self.log.add(events, windows)
         for e in events:
             self.cams[e.camera_id].counts["events"] += 1
@@ -159,12 +176,32 @@ class LiveService:
         reaches = (st.shelf.flush() if st.shelf else []) + (st.motion.flush() if st.motion else [])
         return st.change.flush(reaches) + st.dwell.flush()
 
+    def _take_unresolved(self, camera: str, st: CameraState) -> None:
+        for (zone, reason), n in st.change.dropped.items():
+            key = (camera, zone, reason)
+            self.unresolved[key] = self.unresolved.get(key, 0) + n
+        st.change.dropped = {}
+
     def snapshot(self, ingest: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
         ingest = ingest or {}
         model = getattr(self.detector, "model_id", type(self.detector).__name__)
-        return {"ts": time.time(), "detector": model,
-                "cameras": {cid: {"epoch": st.epoch, **st.counts, "ingest": ingest.get(cid, {})}
-                            for cid, st in self.cams.items()}}
+        unresolved = dict(self.unresolved)
+        for cid, st in self.cams.items():
+            for (zone, reason), n in st.change.dropped.items():
+                key = (cid, zone, reason)
+                unresolved[key] = unresolved.get(key, 0) + n
+        return {
+            "ts": time.time(),
+            "detector": model,
+            "shelf_unresolved": [
+                {"camera": c, "zone": z, "reason": r, "count": n}
+                for (c, z, r), n in sorted(unresolved.items())
+            ],
+            "cameras": {
+                cid: {"epoch": st.epoch, **st.counts, "ingest": ingest.get(cid, {})}
+                for cid, st in self.cams.items()
+            },
+        }
 
 
 def write_json_atomic(path: Path, obj: Any) -> None:
@@ -189,7 +226,8 @@ def tracker_factory(cfg: StoreConfig) -> Callable[[], Tracker]:
     from scs.perception.track_botsort import AppearanceTrackConfig, AppearanceTracker
 
     return lambda: AppearanceTracker(  # re-ID memory off (privacy); ids start at a random offset per run
-        AppearanceTrackConfig(frame_rate=fps), id_start=secrets.randbits(30))
+        AppearanceTrackConfig(frame_rate=fps), id_start=secrets.randbits(30)
+    )
 
 
 def pose_estimator(cfg: StoreConfig) -> TopDownPoseEstimator | None:
@@ -198,8 +236,9 @@ def pose_estimator(cfg: StoreConfig) -> TopDownPoseEstimator | None:
     return TopDownPoseEstimator(load_object(cfg.inference.pose_backend)(**cfg.inference.pose_kwargs))
 
 
-def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = print,
-        snapshot_s: float = 5.0) -> None:
+def run(
+    cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = print, snapshot_s: float = 5.0
+) -> None:
     """The `live` role (GPU): runs until `stop`, writing events, clip jobs and <store>/state/live.json."""
     from scs.ingest.convert import Output, convert
     from scs.ingest.manager import CameraManager
@@ -207,11 +246,21 @@ def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = pr
     from scs.perception.detect import make_detector
 
     inf = cfg.inference
-    svc = LiveService(cfg, make_detector(inf.detector, **inf.detector_kwargs), tracker_factory(cfg),
-                      pose_estimator(cfg), EventLog(cfg.store_dir / "db" / "events.sqlite"))
+    svc = LiveService(
+        cfg,
+        make_detector(inf.detector, **inf.detector_kwargs),
+        tracker_factory(cfg),
+        pose_estimator(cfg),
+        EventLog(cfg.store_dir / "db" / "events.sqlite"),
+    )
     output: Output = "numpy" if inf.decode == "software" else "torch"
-    manager = CameraManager([RtspSource(c.camera_id, url_env=c.rtsp_main_env, decode=inf.decode)
-                             for c in cfg.cameras if c.analytics]).start()
+    manager = CameraManager(
+        [
+            RtspSource(c.camera_id, url_env=c.rtsp_main_env, decode=inf.decode)
+            for c in cfg.cameras
+            if c.analytics
+        ]
+    ).start()
     state = cfg.store_dir / "state" / "live.json"
     say(f"[live] {len(svc.cams)} cameras, detect {inf.detect_fps} fps, {svc.snapshot()['detector']}")
     last = 0.0

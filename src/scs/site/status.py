@@ -38,8 +38,12 @@ STALE_S = 30.0  # a camera whose newest segment or decoded frame is older than t
 LIVE_STALE_S = 30.0  # the live role rewrites its snapshot every 5 s
 
 
-def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | None = None,
-            camconf: dict[str, Any] | None = None) -> dict[str, Any]:
+def collect(
+    cfg: StoreConfig,
+    now: float | None = None,
+    clock: dict[str, Any] | None = None,
+    camconf: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     now = now or time.time()
     clk, conf = clock or {}, camconf or {}  # the pollers' newest results; empty until their first run
     root = cfg.store_dir
@@ -60,21 +64,34 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
     for c in cfg.cameras:
         age = newest_age(root, c.camera_id, now) if c.record else None
         ing = live.get("cameras", {}).get(c.camera_id, {}).get("ingest", {})
-        live_ok = not c.analytics or (live_age is not None and live_age < LIVE_STALE_S
-                                      and ing.get("fresh_frame_age_s", STALE_S) < STALE_S)
+        live_ok = not c.analytics or (
+            live_age is not None
+            and live_age < LIVE_STALE_S
+            and ing.get("fresh_frame_age_s", STALE_S) < STALE_S
+        )
         rec_ok = not c.record or (age is not None and age < STALE_S)
-        cams.append({"camera_id": c.camera_id, "role": c.role, "ok": rec_ok and live_ok,
-                     "recording_age_s": None if age is None else round(age, 1), "decode_fps": ing.get("fps"),
-                     "reconnects": ing.get("reconnects"), "errors": ing.get("errors"),
-                     "dropped": ing.get("dropped"), "events_1h": per_cam.get(c.camera_id, {}),
-                     "clock_drift_s": clk.get("camera_drift_s", {}).get(c.camera_id),
-                     "config": conf.get(c.camera_id)})  # {"drift": {field: [now, wanted]}, "error"} or None
+        cams.append(
+            {
+                "camera_id": c.camera_id,
+                "role": c.role,
+                "ok": rec_ok and live_ok,
+                "recording_age_s": None if age is None else round(age, 1),
+                "decode_fps": ing.get("fps"),
+                "reconnects": ing.get("reconnects"),
+                "errors": ing.get("errors"),
+                "dropped": ing.get("dropped"),
+                "events_1h": per_cam.get(c.camera_id, {}),
+                "clock_drift_s": clk.get("camera_drift_s", {}).get(c.camera_id),
+                "config": conf.get(c.camera_id),
+            }
+        )  # {"drift": {field: [now, wanted]}, "error"} or None
     disk = shutil.disk_usage(root if root.exists() else root.anchor)
     used_pct = round(100 * disk.used / disk.total, 1)
     clock_issues = clocks.issues(clock)
     up = upload_state(cfg, now)
-    alerts = [{"key": f"camera:{c['camera_id']}", "text": f"{c['camera_id']} down"}
-              for c in cams if not c["ok"]]
+    alerts = [
+        {"key": f"camera:{c['camera_id']}", "text": f"{c['camera_id']} down"} for c in cams if not c["ok"]
+    ]
     alerts += [{"key": "clock", "text": i} for i in clock_issues]
     if up["problem"]:
         alerts.append({"key": "upload", "text": up["problem"]})
@@ -89,23 +106,52 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
     standby = read_standby(cfg.store_dir)
     if standby and standby["state"] == "active":
         since = time.strftime("%H:%M:%S", time.localtime(standby["since"]))
-        alerts.append({"key": "standby", "text": f"primary {standby['peer']} is down: this standby box is "
-                       f"recording (epoch {standby['epoch']}, since {since})"})
+        alerts.append(
+            {
+                "key": "standby",
+                "text": f"primary {standby['peer']} is down: this standby box is "
+                f"recording (epoch {standby['epoch']}, since {since})",
+            }
+        )
     if lost := evicted_alert(cfg, now):
         alerts.append({"key": "evicted", "text": lost})
     if used_pct > cfg.retention.disk_high_pct:
-        alerts.append({"key": "disk", "text": f"disk {used_pct}% used, above "
-                       f"{cfg.retention.disk_high_pct:g}%: oldest footage is being evicted"})
-    return {"store_id": cfg.site_id, "ts": now, "healthy": all(c["ok"] for c in cams) and not clock_issues,
-            "alerts": alerts, "upload": up, "video": video, "detector": detector, "standby": standby,
-            "live_snapshot_age_s": None if live_age is None else round(live_age, 1),
-            "disk": {"used_pct": used_pct, "free_gb": round(disk.free / 1e9, 1),
-                     "evict_above_pct": cfg.retention.disk_high_pct},
-            "clock": {"ntp_offset_s": clk.get("ntp_offset_s"), "ntp_synced": clk.get("ntp_synced"),
-                      "checked_ts": clk.get("ts"), "issues": clock_issues},
-            "cameras": cams, "clips": clips, "events_per_hour": per_hour,
-            "quarantine": q, "shelf_events": shelf,
-            "open": cfg.hours.is_open(local.hour, local.minute)}
+        alerts.append(
+            {
+                "key": "disk",
+                "text": f"disk {used_pct}% used, above "
+                f"{cfg.retention.disk_high_pct:g}%: oldest footage is being evicted",
+            }
+        )
+    return {
+        "store_id": cfg.site_id,
+        "ts": now,
+        "healthy": all(c["ok"] for c in cams) and not clock_issues,
+        "alerts": alerts,
+        "upload": up,
+        "video": video,
+        "detector": detector,
+        "standby": standby,
+        "live_snapshot_age_s": None if live_age is None else round(live_age, 1),
+        "disk": {
+            "used_pct": used_pct,
+            "free_gb": round(disk.free / 1e9, 1),
+            "evict_above_pct": cfg.retention.disk_high_pct,
+        },
+        "clock": {
+            "ntp_offset_s": clk.get("ntp_offset_s"),
+            "ntp_synced": clk.get("ntp_synced"),
+            "checked_ts": clk.get("ts"),
+            "issues": clock_issues,
+        },
+        "cameras": cams,
+        "clips": clips,
+        "events_per_hour": per_hour,
+        "quarantine": q,
+        "shelf_events": shelf,
+        "shelf_unresolved": live.get("shelf_unresolved", []),
+        "open": cfg.hours.is_open(local.hour, local.minute),
+    }
 
 
 def upload_state(cfg: StoreConfig, now: float) -> dict[str, Any]:
@@ -123,8 +169,12 @@ def upload_state(cfg: StoreConfig, now: float) -> dict[str, Any]:
     elif st.get("failed"):
         since = f" since {now - st['last_ok_ts']:.0f} s" if st.get("last_ok_ts") else ""
         problem = f"upload failing{since}: {st['failed']} files waiting ({st.get('error', '')})"
-    return {"backend": cfg.upload.backend, "age_s": None if age is None else round(age, 1), **st,
-            "problem": problem}
+    return {
+        "backend": cfg.upload.backend,
+        "age_s": None if age is None else round(age, 1),
+        **st,
+        "problem": problem,
+    }
 
 
 def evicted_alert(cfg: StoreConfig, now: float, window_s: float = 86400) -> str | None:
@@ -138,8 +188,10 @@ def evicted_alert(cfg: StoreConfig, now: float, window_s: float = 86400) -> str 
     if not recent:
         return None
     clips = sum(r["kind"] == "clip_not_uploaded" for r in recent)
-    return (f"disk pressure deleted {clips} clips before upload and {len(recent) - clips} footage segments "
-            f"that clips still needed; last {now - recent[-1]['ts']:.0f} s ago ({LEDGER})")
+    return (
+        f"disk pressure deleted {clips} clips before upload and {len(recent) - clips} footage segments "
+        f"that clips still needed; last {now - recent[-1]['ts']:.0f} s ago ({LEDGER})"
+    )
 
 
 def _counts(d: dict[str, int]) -> str:
@@ -160,39 +212,46 @@ def render(s: dict[str, Any]) -> str:
         f"<tr class={'ok' if c['ok'] else 'bad'}><td>{esc(c['camera_id'])}</td><td>{esc(c['role'])}</td>"
         f"<td>{'up' if c['ok'] else 'DOWN'}</td><td>{c['recording_age_s']}</td><td>{c['decode_fps']}</td>"
         f"<td>{c['reconnects']}</td><td>{c['clock_drift_s']}</td><td>{_config_cell(c['config'])}</td><td>{_counts(c['events_1h'])}</td></tr>"
-        for c in s["cameras"])
+        for c in s["cameras"]
+    )
     hours: dict[int, dict[str, int]] = {}
     for r in s["events_per_hour"]:
         hours.setdefault(r["hour"], {})[r["type"]] = r["count"]
-    hrows = "".join(f"<tr><td>{time.strftime('%m-%d %H:00', time.localtime(h))}</td><td>{_counts(t)}</td>"
-                    "</tr>" for h, t in sorted(hours.items(), reverse=True))
+    hrows = "".join(
+        f"<tr><td>{time.strftime('%m-%d %H:00', time.localtime(h))}</td><td>{_counts(t)}</td></tr>"
+        for h, t in sorted(hours.items(), reverse=True)
+    )
     d = s["disk"]
-    return ("<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=10>"
-            f"<title>{esc(s['store_id'])}</title><style>body{{font:14px system-ui;margin:2em}}"
-            "td,th{padding:4px 10px;text-align:left}.bad{background:#fdd}.ok{background:#efe}</style>"
-            f"<h1>{esc(s['store_id'])}: {'healthy' if s['healthy'] else 'ATTENTION'}</h1>"
-            f"<p>Disk {d['used_pct']}% used, {d['free_gb']} GB free (oldest footage evicted above "
-            f"{d['evict_above_pct']}%). Live snapshot age: {s['live_snapshot_age_s']} s. "
-            f"Clips: {_counts(s['clips'])}. NTP offset: {s['clock']['ntp_offset_s']} s "
-            f"(synced: {s['clock']['ntp_synced']}). {esc('; '.join(s['clock']['issues']))}</p>"
-            f"<p class={'bad' if s['alerts'] else 'ok'}>Alerts: "
-            f"{esc('; '.join(a['text'] for a in s['alerts']) or 'none')}</p>"
-            "<table><tr><th>camera</th><th>role</th><th>state</th><th>rec age s</th><th>decode fps</th>"
-            "<th>reconnects</th><th>clock drift s</th><th>camera config</th><th>events (1 h)</th>"
-            f"</tr>{rows}</table>"
-            f"<h2>Events per hour (24 h)</h2><table>{hrows}</table>")
+    return (
+        "<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=10>"
+        f"<title>{esc(s['store_id'])}</title><style>body{{font:14px system-ui;margin:2em}}"
+        "td,th{padding:4px 10px;text-align:left}.bad{background:#fdd}.ok{background:#efe}</style>"
+        f"<h1>{esc(s['store_id'])}: {'healthy' if s['healthy'] else 'ATTENTION'}</h1>"
+        f"<p>Disk {d['used_pct']}% used, {d['free_gb']} GB free (oldest footage evicted above "
+        f"{d['evict_above_pct']}%). Live snapshot age: {s['live_snapshot_age_s']} s. "
+        f"Clips: {_counts(s['clips'])}. NTP offset: {s['clock']['ntp_offset_s']} s "
+        f"(synced: {s['clock']['ntp_synced']}). {esc('; '.join(s['clock']['issues']))}</p>"
+        f"<p class={'bad' if s['alerts'] else 'ok'}>Alerts: "
+        f"{esc('; '.join(a['text'] for a in s['alerts']) or 'none')}</p>"
+        "<table><tr><th>camera</th><th>role</th><th>state</th><th>rec age s</th><th>decode fps</th>"
+        "<th>reconnects</th><th>clock drift s</th><th>camera config</th><th>events (1 h)</th>"
+        f"</tr>{rows}</table>"
+        f"<h2>Events per hour (24 h)</h2><table>{hrows}</table>"
+    )
 
 
-def make_handler(cfg: StoreConfig, clock: clocks.Poller | None = None,
-                 camconf: clocks.Poller | None = None) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    cfg: StoreConfig, clock: clocks.Poller | None = None, camconf: clocks.Poller | None = None
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
             if path not in ("/", "/api/status", "/healthz", "/metrics"):
                 self.send_error(404)
                 return
-            s = collect(cfg, clock=clock.latest if clock else None,
-                        camconf=camconf.latest if camconf else None)
+            s = collect(
+                cfg, clock=clock.latest if clock else None, camconf=camconf.latest if camconf else None
+            )
             code, ctype, body = 200, "application/json", json.dumps(s)
             if path == "/healthz":
                 code = 200 if s["healthy"] else 503
@@ -215,8 +274,13 @@ def make_handler(cfg: StoreConfig, clock: clocks.Poller | None = None,
     return Handler
 
 
-def serve(cfg: StoreConfig, stop: threading.Event, port: int | None = None,
-          clock: clocks.Poller | None = None, camconf: clocks.Poller | None = None) -> ThreadingHTTPServer:
+def serve(
+    cfg: StoreConfig,
+    stop: threading.Event,
+    port: int | None = None,
+    clock: clocks.Poller | None = None,
+    camconf: clocks.Poller | None = None,
+) -> ThreadingHTTPServer:
     """Start the status server on a daemon thread; it shuts down when `stop` is set."""
     addr = (cfg.dashboard.host, cfg.dashboard.port if port is None else port)
     srv = ThreadingHTTPServer(addr, make_handler(cfg, clock, camconf))
@@ -232,7 +296,11 @@ def serve(cfg: StoreConfig, stop: threading.Event, port: int | None = None,
 
 def run(cfg: StoreConfig, stop: threading.Event, say: Callable[[str], None] = print) -> None:
     """The `status` role."""
-    srv = serve(cfg, stop, clock=clocks.Poller(lambda: clocks.measure(cfg), 60).start(stop),
-                camconf=clocks.Poller(lambda: camconfig.drift_report(cfg), 300).start(stop))
+    srv = serve(
+        cfg,
+        stop,
+        clock=clocks.Poller(lambda: clocks.measure(cfg), 60).start(stop),
+        camconf=clocks.Poller(lambda: camconfig.drift_report(cfg), 300).start(stop),
+    )
     say(f"[status] http://{cfg.dashboard.host}:{srv.server_port}/")
     stop.wait()
