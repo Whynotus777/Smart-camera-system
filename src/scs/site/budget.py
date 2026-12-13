@@ -23,6 +23,15 @@ FRAME_QUEUE = 4  # decoded RGB frames held per camera (ingest drop-oldest queue)
 HEADROOM = 0.6  # plan to stay under 60 % so bursts (crowds, reconnect storms) don't drop frames
 
 
+MP_1080P = 1920 * 1080 / 1e6
+
+
+def _by_total_mps(h265_mps: float, engines: int) -> dict[str, float]:
+    """Per-engine 1080p fps from a datasheet's total H.265 MP/s; H.264 is scaled by the Ada engines' ratio."""
+    per_engine = h265_mps / engines / MP_1080P
+    return {"h264": per_engine * 903 / 1641, "h265": per_engine}
+
+
 @dataclass(frozen=True)
 class Gpu:
     name: str
@@ -37,6 +46,16 @@ GPUS = {  # bandwidth GB/s and dense FP16-tensor TFLOPS (FP16 accumulate) vs 509
     "rtx5090": Gpu("RTX 5090", 32, 2, {"h264": 2172.0, "h265": 1872.0}, 1.0),
     "rtx4090": Gpu("RTX 4090", 24, 1, _ADA, min(1008 / 1792, 330 / 419)),  # bandwidth-limited: 0.56
     "rtx4070": Gpu("RTX 4070", 12, 1, _ADA, min(504 / 1792, 117 / 419)),  # 0.28 by both measures
+    # Recommended boxes (docs/reports/store-zero-edge-hardware.md). Scale = memory bandwidth / 1792 GB/s (the
+    # bandwidth-bound reading; FP16 not applied); NVDEC from datasheet H.265 MP/s, Jetson H.264 estimated.
+    "rtx2000ada": Gpu("RTX 2000 Ada 16GB", 16, 1, _ADA, 224 / 1792),
+    "rtx_a2000": Gpu("RTX A2000 12GB", 12, 1, _ADA, 288 / 1792),  # Ampere NVDEC assumed at Ada's rate
+    "rtx4000sff": Gpu("RTX 4000 SFF Ada 20GB", 20, 2, _ADA, 280 / 1792),
+    "rtx5060ti": Gpu("RTX 5060 Ti 16GB", 16, 1, _ADA, 448 / 1792),  # Blackwell NVDEC assumed at Ada's rate
+    "orin_nano": Gpu("Jetson Orin Nano Super 8GB", 8, 1, _by_total_mps(690, 1), 102.4 / 1792),
+    "orin_nx": Gpu("Jetson Orin NX 16GB", 16, 1, _by_total_mps(1100, 1), 102.4 / 1792),
+    "agx_orin": Gpu("Jetson AGX Orin 64GB", 64, 2, _by_total_mps(1300, 2), 204.8 / 1792),
+    "thor": Gpu("Jetson AGX Thor", 128, 2, _by_total_mps(4920, 2), 273 / 1792),
 }
 
 

@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--clips", type=int, default=6, help="clips per measurement")
     ap.add_argument("--workers", type=int, default=0, help="parallel exports (default: privacy.blur_workers)")
     ap.add_argument("--every", type=float, default=30, help="seconds between clips per camera")
-    ap.add_argument("--prefer", default="auto", choices=["auto", "nvidia", "vaapi", "qsv"])
+    ap.add_argument("--prefer", default="auto", choices=["auto", "nvidia", "vaapi", "qsv", "jetson"])
     ap.add_argument("--detector", default="auto",
                     choices=["auto", "cpu", *hwdetect.GPU_NAMES, "onnxruntime-cpu"])
     ap.add_argument("--out", type=Path, default=REPO / "data/bench")

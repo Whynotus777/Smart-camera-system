@@ -1,5 +1,6 @@
-"""Picks the video path for clip export (NVDEC/NVENC, VAAPI, QSV or CPU) by opening each hardware stage on
-this box once, and demotes it to CPU when it fails on a clip, so a missing or flaky GPU never costs a clip.
+"""Picks the video path for clip export (NVDEC/NVENC, VAAPI, QSV, Jetson NVDEC or CPU) by opening each
+hardware stage on this box once, and demotes it to CPU when it fails on a clip, so a missing or flaky GPU
+never costs a clip.
 
 Availability is tested by running ffmpeg, not by reading what it was built with: a built-in encoder with
 no device behind it still lists. Hardware decode needs an explicit device (a bare "-hwaccel auto"
@@ -51,6 +52,9 @@ VENDORS = {  # name -> (decode options, encoder global options, encoder options)
               ("-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "23")),
     "qsv": (("-hwaccel", "qsv"), (),
             ("-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23", "-pix_fmt", "nv12")),
+    # Jetson (jetson-ffmpeg): NVDEC through V4L2 for the cameras' H.265 only; the Orin Nano has no encoder
+    # block, so the encoder options are empty and the clip is encoded on the CPU like any decode-only path.
+    "jetson": (("-c:v", "hevc_nvv4l2dec"), (), ()),
 }
 
 
@@ -73,7 +77,7 @@ def probe(vendor: str) -> dict[str, str | None]:
                         "ultrafast", "-y", str(sample)])
         decode = made or _ffmpeg([*dec, "-i", str(sample), "-frames:v", "2", "-f", "null", "-"])
     encode = _ffmpeg([*pre, "-f", "lavfi", "-i", f"testsrc2=s={PROBE_SIZE}:d=0.2:r=15", "-an", *enc,
-                      "-f", "null", "-"])
+                      "-f", "null", "-"]) if enc else "no hardware encoder on this vendor"
     return {"decode": decode, "encode": encode}
 
 

@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--out", required=True)
             p.add_argument("--camera", action="append", help="repeatable; default all")
         if name == "budget":
-            p.add_argument("--gpu", help="override the config's gpu (rtx4090, rtx4070, rtx5090)")
+            p.add_argument("--gpu", help="override the config's gpu: a key of scs.site.budget.GPUS")
     d = sub.add_parser("discover")
     d.add_argument("--cidr", help="also scan this subnet for an open RTSP port, e.g. 10.20.0.0/24")
     d.add_argument("--timeout", type=float, default=3.0)
