@@ -29,6 +29,7 @@ from scs.site.hwdetect import read_state as read_detector
 from scs.site.hwvideo import read_state
 from scs.site.recorder import newest_age
 from scs.site.retention import LEDGER
+from scs.site.standby import read_state as read_standby
 
 STALE_S = 30.0  # a camera whose newest segment or decoded frame is older than this is down
 LIVE_STALE_S = 30.0  # the live role rewrites its snapshot every 5 s
@@ -78,13 +79,18 @@ def collect(cfg: StoreConfig, now: float | None = None, clock: dict[str, Any] | 
     if detector and detector["degraded"]:
         why = detector["last_error"] or f"the {detector['preference']} backend did not open"
         alerts.append({"key": "detector", "text": f"face detection is on the CPU: {why}"})
+    standby = read_standby(cfg.store_dir)
+    if standby and standby["state"] == "active":
+        since = time.strftime("%H:%M:%S", time.localtime(standby["since"]))
+        alerts.append({"key": "standby", "text": f"primary {standby['peer']} is down: this standby box is "
+                       f"recording (epoch {standby['epoch']}, since {since})"})
     if lost := evicted_alert(cfg, now):
         alerts.append({"key": "evicted", "text": lost})
     if used_pct > cfg.retention.disk_high_pct:
         alerts.append({"key": "disk", "text": f"disk {used_pct}% used, above "
                        f"{cfg.retention.disk_high_pct:g}%: oldest footage is being evicted"})
     return {"store_id": cfg.site_id, "ts": now, "healthy": all(c["ok"] for c in cams) and not clock_issues,
-            "alerts": alerts, "upload": up, "video": video, "detector": detector,
+            "alerts": alerts, "upload": up, "video": video, "detector": detector, "standby": standby,
             "live_snapshot_age_s": None if live_age is None else round(live_age, 1),
             "disk": {"used_pct": used_pct, "free_gb": round(disk.free / 1e9, 1),
                      "evict_above_pct": cfg.retention.disk_high_pct},

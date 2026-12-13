@@ -50,6 +50,7 @@ filenames, so any role can crash and restart without losing data. Only `live` to
 | `camconfig.py` | Read cameras' resolution/fps/bitrate/GOP/NTP over ONVIF, push only the differences, verify by re-reading; drift shown in `/api/status` |
 | `clock.py` | chrony NTP offset and per-camera ONVIF clock drift for `status`; unhealthy above 1 s |
 | `budget.py` | GPU / NVDEC / VRAM / disk estimate for a store config on a given GPU |
+| `standby.py` | Warm-spare role (`ha.mode: standby`): polls the primary's /healthz, records for every camera only after it is confirmed down, hands back when it is healthy (lease + epoch fencing, `state/failover.jsonl`); `scripts/segment_backfill.py` merges the footage afterwards |
 | `fleet.py` | Central monitor over the VPN: alerts on a camera or store down > 1 min, disk > 85 % (`configs/fleet.example.yaml`) |
 | `cli.py` | `validate, discover, health, preview, budget, sweep, label-export, label-import, camera-config, fetch-models, fleet, run <role>` |
 

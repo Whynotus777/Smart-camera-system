@@ -78,7 +78,7 @@ Fleet paging: `configs/fleet.example.yaml` has `down_after_s: 300`; the "~20 s" 
 
 Failure semantics already in the code: recording is clock-aligned stream copy with segment names carrying UTC start time, so two boxes' segment sets merge by filename (recorder.py `SEG_TS`, `list_segments`); uploads are manifest-vouched and deduped by clip_id (clips.py, upload.py), so a double upload is idempotent; privacy is unchanged because every export still goes through the blur and the manifest gate.
 
-**Concrete software changes (none made in this commit)**
+**Concrete software changes** (items 1, 2 (standby role, `ha` block) and 4 and the 60 s fleet page are built, see 'Warm standby: as built' below; the rest are still open)
 
 1. `src/scs/site/config.py`: add an optional `ha:` block to StoreConfig: `mode: primary|standby`, `peer_url`, `takeover_after_s` (default 45), `release_after_s` (60). Strict model like the rest (`extra="forbid"`).
 2. new `src/scs/site/standby.py`, registered in `cli.py` ROLES: polls `peer_url/healthz` every 5 s (status.py already serves it); after 3 failures plus `takeover_after_s`, runs the `record` role for all cameras (retry with backoff while the camera still holds the dead sessions); hands back after the primary is healthy for `release_after_s`. Takeover and handback are written to the event log and `/api/status` alerts so the fleet monitor pages them.
@@ -87,6 +87,31 @@ Failure semantics already in the code: recording is clock-aligned stream copy wi
 5. `src/scs/site/hwvideo.py`: add a `jetson` vendor (V4L2/NVMPI decode and encode; ffmpeg's `-hwaccel cuda` and `h264_nvenc` flags in VENDORS are desktop-NVIDIA only). On the Orin Nano the encoder probe fails and the existing fallback keeps libx264, so nothing breaks. GPU face detection (hwdetect.py) is being added by another agent: do this after it lands.
 6. `src/scs/site/budget.py`: add GPUS rows for the SKUs above (RTX 2000 Ada, A2000, 5060 Ti, Orin NX, AGX Orin, Thor) with NVDEC in MP/s from the datasheets, so `scs.site budget` gates a new SKU before purchase; replace modeled numbers with `detect_bench`/`pose_bench` results from the bench.
 7. `deploy/store/compose.yaml` and `scs-site@.service`: a `standby` compose profile (record + status + standby only) and a one-command restore (`deploy/store/restore.sh`: image, `/etc/scs/store.env` from the vault, config from git) for the cold spare.
+
+### Warm standby: as built
+
+`src/scs/site/standby.py`, config block `ha` (`mode: primary|standby`, `peer_url`, `poll_s` 5, `probe_timeout_s` 3, `down_polls` 3,
+`up_polls` 2), compose profile `standby`. The standby box runs the same config file with `ha.mode: standby` and only the `status` and
+`standby` roles (`docker compose --profile standby up -d standby status`; `run record|live` refuses on a standby config).
+
+- **Takeover:** after `down_polls` consecutive polls where the primary's /healthz is unreachable or lists every camera down. A primary
+  with some cameras down is alive and left alone. Only then does the standby open camera sessions, so it never takes the third main
+  stream while the primary lives; the existing recorder supervisor retries with backoff while the camera still holds the dead box's sessions.
+- **Handback:** after `up_polls` consecutive healthy polls (healthy already means the primary's recorder wrote a fresh segment), the standby
+  stops every ffmpeg, then drops the lease and writes the ledger line.
+- **Fencing:** a takeover holds an exclusive lock on `state/standby.lease` and bumps an epoch (in every ledger line), so a second standby
+  process on the box can't record, and a standby that crashed while active watches again instead of resuming. Segment names are
+  clock-aligned UTC starts, so double-recorded seconds merge by filename.
+- **Ledger and status:** `state/failover.jsonl` (takeover, handback, takeover_refused, takeover_failed, restarted_while_active),
+  `state/standby.json`, `standby` in /api/status with a `standby` alert that the fleet monitor pages (the fleet also pages `unreachable` for
+  the dead primary after 60 s).
+- **Backfill:** `python scripts/segment_backfill.py --from <standby store dir> --to <primary store dir>` copies the segments the primary lacks
+  (ffprobe-checked, temp name then rename; the primary's copy wins).
+- **Measured on a simulated clock** (tests/site/test_site_standby.py; camera cap of 2 sessions, poll 5 s, 3 failures): the standby records
+  10 s after a primary that died at a poll boundary (up to 15 s at worst) when the camera frees dead sessions at once, and exactly as late
+  as the camera takes to release them otherwise (20 s expiry: gap 20 s; 45 s: gap 45 s), i.e. gap = max(detection, session expiry). On the
+  primary's return the two overlap for 10 s (2 healthy polls) and the primary's live session is refused for those 10 s while the standby holds
+  one. **The session expiry of a real Reolink is the unknown that decides the gap; it is bench question 3 below.**
 
 ## 5. Bench purchase list (turns every [E] above into [M])
 

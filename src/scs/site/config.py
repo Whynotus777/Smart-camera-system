@@ -159,6 +159,23 @@ class Dashboard(_Cfg):
     port: int = Field(default=8780, ge=1, le=65535)
 
 
+class HA(_Cfg):
+    """Warm standby (standby.py): a second box running only `status` and `standby` with this same file."""
+
+    mode: Literal["primary", "standby"] = "primary"
+    peer_url: str | None = None  # standby only: the primary's status URL, e.g. http://store-zero:8780
+    poll_s: float = Field(default=5, gt=0)
+    probe_timeout_s: float = Field(default=3, gt=0)
+    down_polls: int = Field(default=3, ge=1)  # consecutive failed polls before the standby connects
+    up_polls: int = Field(default=2, ge=1)  # consecutive healthy polls before it lets go
+
+    @model_validator(mode="after")
+    def _peer(self) -> HA:
+        if self.mode == "standby" and not self.peer_url:
+            raise ValueError("ha.mode standby needs ha.peer_url")
+        return self
+
+
 class StoreConfig(SiteConfig):
     site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,62}$")
     cameras: list[StoreCamera] = Field(min_length=1)  # type: ignore[assignment]
@@ -173,6 +190,7 @@ class StoreConfig(SiteConfig):
     labeling: Labeling = Labeling()
     upload: Upload = Upload()
     camera_settings: CameraSettings = CameraSettings()
+    ha: HA = HA()
     planograms: dict[str, list[str]] = Field(default_factory=dict)  # planogram id -> SKUs on that shelf face
 
     @model_validator(mode="after")

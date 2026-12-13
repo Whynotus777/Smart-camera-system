@@ -6,7 +6,7 @@ binary serves every store and every role and only the config path changes.
     health CONFIG [--json]           per-camera resolution / fps / keyframes / first-frame latency
     preview CONFIG --out DIR         stills with zones drawn, for redrawing polygons on site
     budget CONFIG [--gpu rtx4070]    GPU / VRAM / disk estimate for this camera plan
-    run {record,live,clips,retention,status,upload} CONFIG
+    run {record,live,clips,retention,status,upload,standby} CONFIG
     sweep CONFIG                     one retention pass now
     label-export CONFIG --out FILE   review-queue clips as Label Studio tasks (+ FILE.xml labeling config)
     label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
@@ -30,7 +30,7 @@ from pathlib import Path
 from scs.site.config import StoreConfig, check
 
 ROLES = {"record": "recorder", "live": "live", "clips": "clips", "retention": "retention", "status": "status",
-         "upload": "upload"}
+         "upload": "upload", "standby": "standby"}
 
 
 def _say(msg: str) -> None:
@@ -154,6 +154,12 @@ def cmd_run(a: argparse.Namespace) -> int:
     import importlib
 
     cfg = StoreConfig.load(a.config)
+    if cfg.ha.mode == "standby" and a.role in ("record", "live"):  # only the standby role opens cameras
+        print(f"{a.role} does not run on a standby box: the standby role records when the primary is down")
+        return 2
+    if cfg.ha.mode == "primary" and a.role == "standby":
+        print("ha.mode is primary: set ha.mode standby and ha.peer_url in this box's config")
+        return 2
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

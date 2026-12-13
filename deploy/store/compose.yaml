@@ -33,3 +33,7 @@ services:
   upload:
     <<: *role
     command: [run, upload, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  standby:  # warm spare box only (ha.mode: standby): docker compose --profile standby up -d standby status
+    <<: *role
+    profiles: [standby]
+    command: [run, standby, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
