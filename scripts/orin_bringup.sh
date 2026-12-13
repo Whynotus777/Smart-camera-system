@@ -122,9 +122,21 @@ else
       else
         handback=$(awk -v a="$t1" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')
         budget=${SCS_DRILL_TAKEOVER_BUDGET:-25}  # down_polls 3 x poll_s 5, plus slack
-        if awk -v t="$takeover" -v b="$budget" 'BEGIN { exit !(t <= b) }'; then
-          record failover-drill PASS "takeover ${takeover}s (budget ${budget}s), handback ${handback}s"
-        else record failover-drill FAIL "takeover ${takeover}s exceeds the ${budget}s budget"; fi
+        gap="gap not measured (set SCS_PRIMARY_STORE_DIR to the primary's store dir as seen from here)"
+        gap_ok=1
+        if [[ -n ${SCS_PRIMARY_STORE_DIR:-} ]]; then
+          sleep 25  # let the primary record again after the handback
+          cams=$(ls "$STORE/segments" 2>/dev/null | paste -sd, -)
+          seg_s=${SCS_SEGMENT_S:-60}
+          if [[ -z $cams ]]; then cams=$(ls "$SCS_PRIMARY_STORE_DIR/segments" 2>/dev/null | paste -sd, -); fi
+          gaps=$(sudo python3 "$REPO/deploy/store/drill_gap.py" "$seg_s" "$t0" "$(date +%s)" "$cams" "$SCS_PRIMARY_STORE_DIR" "$STORE")
+          worst=$(python3 -c "import ast,sys; print(max(ast.literal_eval(sys.argv[1]).values()))" "$gaps")
+          gap="largest recording gap ${worst}s $gaps (budget ${SCS_DRILL_GAP_BUDGET:-40}s)"
+          awk -v g="$worst" -v b="${SCS_DRILL_GAP_BUDGET:-40}" 'BEGIN { exit !(g <= b) }' || gap_ok=0
+        fi
+        if awk -v t="$takeover" -v b="$budget" 'BEGIN { exit !(t <= b) }' && ((gap_ok)); then
+          record failover-drill PASS "takeover ${takeover}s (budget ${budget}s), handback ${handback}s, $gap"
+        else record failover-drill FAIL "takeover ${takeover}s (budget ${budget}s), handback ${handback}s, $gap"; fi
       fi
     fi
   fi
