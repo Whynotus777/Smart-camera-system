@@ -44,6 +44,9 @@ jobs:
           echo "9a9d1e115d1745826b13aec3f1409780b9fcf1d4206746cb4faee46ca5add70c  prom.tgz" | sha256sum -c -
           tar xzf prom.tgz && P=/tmp/prometheus-3.1.0.linux-amd64/promtool
           cd "$GITHUB_WORKSPACE/deploy/store/alerts" && $P check rules store-zero.rules.yml && $P test rules store-zero.test.yml
+      - name: Grafana dashboard import (digest-pinned container, API import must succeed)
+        if: matrix.python == '3.11'
+        run: deploy/store/ci_grafana.sh
       - name: secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
