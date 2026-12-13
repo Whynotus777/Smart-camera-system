@@ -15,10 +15,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import queue
 import subprocess
+import threading
 import urllib.request
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import IO
 
 import numpy as np
 
@@ -165,6 +170,29 @@ def video_stream(path: Path) -> dict:
     return {**j["streams"][0], "duration": float(j.get("format", {}).get("duration") or 0)}
 
 
+def read_ahead(stream: IO[bytes], size: int, stop: threading.Event, depth: int = 4) -> Iterator[bytes]:
+    """Whole frames of `size` bytes from a pipe, read on a thread so decoding overlaps the caller's work."""
+    ready: queue.Queue[bytes | None] = queue.Queue(depth)
+
+    def put(item: bytes | None) -> bool:
+        while not stop.is_set():
+            try:
+                ready.put(item, timeout=0.5)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def pump() -> None:
+        while len(buf := stream.read(size)) == size and put(buf):
+            pass
+        put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    while (buf := ready.get()) is not None:
+        yield buf
+
+
 def blur_video(src: Path, dst: Path, blurrer: FaceBlurrer) -> int:
     """Decode `src`, blur every frame, write browser-playable H.264 to `dst` atomically; returns frames."""
     info = video_stream(src)
@@ -184,10 +212,17 @@ def blur_video(src: Path, dst: Path, blurrer: FaceBlurrer) -> int:
                            stdin=subprocess.PIPE, preexec_fn=die_with_parent)
     assert dec.stdout is not None and out.stdin is not None
     n, size = 0, w * h * 3
+    stop, sent = threading.Event(), deque[Future]()
+    writer = ThreadPoolExecutor(1)  # pipe writes overlap detection too; their errors surface below
     try:
-        while len(buf := dec.stdout.read(size)) == size:
-            out.stdin.write(blurrer(np.frombuffer(buf, np.uint8).reshape(h, w, 3).copy()).tobytes())
+        for buf in read_ahead(dec.stdout, size, stop):
+            frame = blurrer(np.frombuffer(buf, np.uint8).reshape(h, w, 3).copy())
+            sent.append(writer.submit(out.stdin.write, frame.reshape(-1).data))
             n += 1
+            while len(sent) > 3:
+                sent.popleft().result()
+        while sent:
+            sent.popleft().result()
         out.stdin.close()
         if dec.wait(60) or out.wait(300) or n == 0:
             raise RuntimeError(f"blur re-encode failed for {src.name} after {n} frames")
@@ -197,6 +232,8 @@ def blur_video(src: Path, dst: Path, blurrer: FaceBlurrer) -> int:
             raise RuntimeError(f"{src.name}: face detector failed on {blurrer.blanked} of {n} frames")
         os.replace(tmp, dst)
     finally:
+        stop.set()
+        writer.shutdown(wait=False, cancel_futures=True)
         dec.kill()
         out.kill()
         tmp.unlink(missing_ok=True)

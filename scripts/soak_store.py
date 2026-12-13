@@ -32,6 +32,7 @@ import threading
 import time
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -445,7 +446,13 @@ ROLES = ("record", "clips", "upload", "status", "retention")
 
 
 def soak(
-    rig: Rig, name: str, n: int, seconds: float, segment_s: int, every_s: float, faults: bool = False
+    rig: Rig,
+    name: str,
+    n: int,
+    seconds: float,
+    segment_s: int,
+    every_s: float,
+    faults: Callable[[Rig, Run, float], None] | None = None,
 ) -> dict:
     """Run the store roles for `seconds` against n cameras; returns the measurements."""
     disk_high = round(disk_pct(rig.out) + 3, 1)
@@ -475,7 +482,7 @@ def soak(
     roles = {r: rig.procs.live[f"{name}-{r}"].pid for r in ROLES}
     cpu0, rec0, w0 = {r: cpu_s(p) for r, p in roles.items()}, recorder_cpu(roles["record"]), time.time()
     if faults:
-        inject_faults(rig, run, seconds)
+        faults(rig, run, seconds)
     else:
         time.sleep(seconds)
     cpu1, rec1, wall = (
@@ -592,6 +599,44 @@ def inject_faults(rig: Rig, run: Run, seconds: float) -> None:
     f["disk_freed"] = time.time()
     f["disk_clear_s"] = first(run, f["disk_freed"], no_alert("disk"), 120)
     time.sleep(max(30, end - time.time()))
+
+
+def inject_eviction(rig: Rig, run: Run, seconds: float) -> None:
+    """Uplink down, clips pile up, the disk crosses the eviction line: loss must be ledgered and alerted."""
+    f, root = run.marks, run.cfg.store_dir
+    rig.uplink.cut()
+    f["uplink_cut"] = time.time()
+    end = time.time() + 240
+    while time.time() < end and len(list(root.glob("clips/*/[!.]*.mp4"))) < 2:
+        time.sleep(2)
+    f["clips_waiting"] = len(list(root.glob("clips/*/[!.]*.mp4")))
+    u = shutil.disk_usage(rig.out)
+    ballast = rig.out / "ballast.bin"
+    try:
+        with ballast.open("wb") as fh:
+            os.posix_fallocate(
+                fh.fileno(), 0, int((run.cfg.retention.disk_high_pct + 0.5) / 100 * u.total - u.used)
+            )
+        f["ballast_on"] = time.time()
+        f["evicted_alert_s"] = first(run, f["ballast_on"], alert("evicted"), 120)
+        time.sleep(30)
+    finally:
+        ballast.unlink(missing_ok=True)
+    rig.uplink.restore()
+    time.sleep(90)  # what survived uploads
+    ledger = root / "state/evicted.jsonl"
+    rows = [json.loads(x) for x in ledger.read_text().splitlines()] if ledger.is_file() else []
+    f["ledger"] = {k: sum(r["kind"] == k for r in rows) for k in {r["kind"] for r in rows}}
+    wanted = {
+        r["clip"] for m in root.glob("manifests/*.jsonl") for r in map(json.loads, m.read_text().splitlines())
+    }
+    gone = {r["path"] for r in rows}
+    watch_once(rig, run)
+    safe = {k.split("/", 2)[2] for k in run.objects} | {
+        p.relative_to(root).as_posix() for p in root.glob("clips/*/*.mp4")
+    }
+    f["manifest_clips"] = len(wanted)
+    f["silently_lost"] = sorted(wanted - safe - gone)
 
 
 def retention_evictions(log: Path) -> int:
@@ -738,6 +783,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", type=Path, default=REPO / "data/soak")
     r.add_argument("--phases", default="1:360,2:360,4:360", help="cameras:seconds,...")
     r.add_argument("--fault-seconds", type=float, default=900, help="2-camera fault phase; 0 skips it")
+    r.add_argument("--evict", action="store_true", help="only the eviction scenario (2 cameras, ~6 min)")
     r.add_argument("--every", type=float, default=30, help="seconds between events per camera")
     r.add_argument("--smoke", action="store_true", help="1 camera, 720p, 10 s segments, ~3 min, no faults")
     a = ap.parse_args(argv)
@@ -792,9 +838,14 @@ def main(argv: list[str] | None = None) -> int:
             n, secs = (int(v) for v in spec.split(":"))
             results.append(soak(rig, f"c{n}-{int(time.time())}", n, secs, segment_s, a.every))
             print(json.dumps(results[-1]), flush=True)
-        if fault_s:
+        if a.evict:
             results.append(
-                soak(rig, f"faults-{int(time.time())}", 2, fault_s, segment_s, a.every, faults=True)
+                soak(rig, f"evict-{int(time.time())}", 2, 0, segment_s, a.every, faults=inject_eviction)
+            )
+            print(json.dumps(results[-1]), flush=True)
+        elif fault_s:
+            results.append(
+                soak(rig, f"faults-{int(time.time())}", 2, fault_s, segment_s, a.every, faults=inject_faults)
             )
             print(json.dumps(results[-1]), flush=True)
     finally:
@@ -804,7 +855,11 @@ def main(argv: list[str] | None = None) -> int:
     bad = [
         r["name"]
         for r in results
-        if not r["clips_in_bucket"] or r["blur"]["unvouched_objects"] or (r["blur"]["touched"] or 0) < floor
+        if r["faults"].get("silently_lost")
+        or r["faults"].get("evicted_alert_s", 0) is None
+        or (not r["name"].startswith("evict") and not r["clips_in_bucket"])
+        or r["blur"]["unvouched_objects"]
+        or (r["blur"]["touched"] or 0) < floor
     ]
     print("FAIL: " + ", ".join(bad) if bad else "PASS", flush=True)
     return int(bool(bad))
