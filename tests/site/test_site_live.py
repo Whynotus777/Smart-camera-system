@@ -97,3 +97,33 @@ def test_cameras_without_pose_skip_pose_and_unknown_cameras_are_ignored(cfg: Sto
 
 def test_load_object_resolves_config_strings():
     assert load_object("scs.site.live:LiveService") is LiveService
+
+
+class RaisingEstimator:
+    def estimate_many(self, jobs: list) -> list:
+        raise RuntimeError("pose backend down")
+
+
+def wrist_service(cfg: StoreConfig, tmp_log: EventLog, estimator) -> LiveService:  # noqa: ANN001
+    on = cfg.model_copy(update={"interaction": cfg.interaction.model_copy(update={"pose_wrists": True})})
+    return LiveService(on, FakeDetector(), tracker_factory(on), estimator, tmp_log)  # type: ignore[arg-type]
+
+
+def test_pose_wrists_flag_moves_a_pose_camera_to_box_and_motion_with_the_wrist_as_hand(cfg, tmp_path):
+    svc = wrist_service(cfg, EventLog(tmp_path / "e.sqlite"), est := FakeEstimator())
+    st = svc.cams["cam01"]
+    assert st.wrists and st.smoother is None and st.shelf is None and st.motion is not None
+    feed(svc, 1.0, 1.6)
+    assert est.calls and any(abs(x - 0.30) < 1e-6 for x, _ in st.motion.hand.values())
+
+
+def test_the_wrist_flag_is_off_by_default_and_changes_nothing(cfg, tmp_path):
+    svc, _ = service(cfg, EventLog(tmp_path / "e.sqlite"))
+    assert not svc.cams["cam01"].wrists and svc.cams["cam01"].shelf is not None
+
+
+def test_a_failing_pose_model_fails_closed_to_the_hand_detector(cfg, tmp_path):
+    svc = wrist_service(cfg, EventLog(tmp_path / "e.sqlite"), RaisingEstimator())
+    feed(svc, 0.0, 1.0)
+    st = svc.cams["cam01"]
+    assert st.counts["analysed"] > 0 and st.counts["poses"] == 0 and not st.motion.hand

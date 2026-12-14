@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import math
 import os
 import secrets
@@ -35,7 +36,9 @@ from scs.site.config import StoreCamera, StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.interaction import ShelfInteractionDetector, ZoneDwell
 from scs.site.shelf import MotionInteractionDetector, ShelfChange, covered_zones
+from scs.site.wrists import wrists_from_poses
 
+logger = logging.getLogger(__name__)
 COUNTERS = ("analysed", "detections", "poses", "events")
 
 
@@ -49,6 +52,7 @@ class CameraState:
     motion: MotionInteractionDetector | None
     change: ShelfChange
     dwell: ZoneDwell
+    wrists: bool = False  # the hand comes from the pose model's wrist (motion path only)
     epoch: int = -1
     next_ts: float = -math.inf
     counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(COUNTERS, 0))
@@ -74,7 +78,9 @@ class LiveService:
 
     def _fresh(self, cam: StoreCamera, epoch: int) -> CameraState:
         zones = list(cam.zones)
-        pose_on, ic = cam.pose and self.estimator is not None, self.cfg.interaction  # no pose: box + motion
+        ic = self.cfg.interaction
+        posed = cam.pose and self.estimator is not None
+        pose_on = posed and not ic.pose_wrists  # no pose, or only for the wrist: box + motion
         return CameraState(
             cam,
             1.0 / self.cfg.profile(cam).main_stream.fps,
@@ -84,6 +90,7 @@ class LiveService:
             None if pose_on else MotionInteractionDetector(cam.camera_id, zones, ic, epoch),
             ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version, pool=self.shelf_pool),
             ZoneDwell(cam.camera_id, zones, epoch),
+            wrists=posed and ic.pose_wrists,
         )
 
     def due(self, ref: FrameRef) -> bool:
@@ -123,7 +130,7 @@ class LiveService:
             if st.smoother is not None:
                 posed.append((st, ref, img, tracks))
             elif st.motion is not None:
-                closed = st.motion.update(ref, img, tracks)
+                closed = st.motion.update(ref, img, tracks, self._wrists(st, ref, img, tracks))
                 events += st.change.update(img, st.motion.busy, closed, ts=ref.ts)
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
@@ -137,6 +144,23 @@ class LiveService:
             )
         self.commit(events)
         return events
+
+    def _wrists(
+        self, st: CameraState, ref: FrameRef, img: Any, tracks: list[Track]
+    ) -> dict[int, tuple[float, float] | None] | None:
+        """The pose model's extended wrist per gated person. Fails closed: if pose fails the hand detector (or
+        the motion proxy) carries on as if it were off."""
+        if not st.wrists or self.estimator is None:
+            return None
+        job = (ref, img, gate_tracks(tracks, st.cam.zones, self.gate_types))
+        try:
+            many = getattr(self.estimator, "estimate_many", None)
+            poses = many([job])[0] if many else self.estimator.estimate(*job)
+        except Exception:  # noqa: BLE001 (whatever the backend raised, the wrist is simply absent this frame)
+            logger.warning("%s: pose failed, using the hand detector", ref.camera_id, exc_info=True)
+            return None
+        st.counts["poses"] += len(poses)
+        return wrists_from_poses(poses, ref.width, ref.height, self.cfg.interaction.wrist_min_conf)
 
     def _poses(self, items: list[tuple[CameraState, FrameRef, Any, list[Track]]]) -> list[list[Pose]]:
         """Gate to interaction zones, one batched pose call for all cameras, causal smoothing per camera."""
