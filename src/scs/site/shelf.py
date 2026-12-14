@@ -222,9 +222,15 @@ class FrameClock:
     def __init__(self) -> None:
         self.gaps: deque[float] = deque(maxlen=8)
         self.last: float | None = None
+        self.elapsed = (
+            1  # frames of the usual gap since the last frame: a stretch with no frames counts as time passed
+        )
 
     def tick(self, ts: float | None) -> None:
+        self.elapsed = 1
         if ts is not None and self.last is not None and ts > self.last:
+            if self.gaps:
+                self.elapsed = max(1, round((ts - self.last) / float(np.median(self.gaps))))
             self.gaps.append(ts - self.last)
         self.last = ts if ts is not None else self.last
 
@@ -655,7 +661,9 @@ class MotionInteractionDetector:
                 if near_in and hand is not None:
                     r.hand_lo = (min(r.hand_lo[0], hand[0]), min(r.hand_lo[1], hand[1]))
                     r.hand_hi = (max(r.hand_hi[0], hand[0]), max(r.hand_hi[1], hand[1]))
-                r.hand_out = 0 if near_in else r.hand_out + int(hand is not None and r.inside > 0)
+                r.hand_out = (
+                    0 if near_in else r.hand_out + self.clock.elapsed * int(hand is not None and r.inside > 0)
+                )
                 if r.hand_out < self.clock.n(HAND_OUT_MIN):
                     continue
                 r.streak_out = self.clock.n(self.cfg.exit_frames)  # the hand left for good: the reach is over

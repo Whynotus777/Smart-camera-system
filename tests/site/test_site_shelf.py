@@ -710,6 +710,19 @@ def test_a_pose_reach_closed_under_a_lingering_shopper_still_waits_for_the_zone_
     assert actions == ["touch"]  # judged on the cleared shelf, not on the view while the person stood there
 
 
+def test_a_stretch_with_no_frames_counts_as_time_the_hand_was_out_of_the_zone() -> None:
+    path = [(320 + 15 * k, 70) for k in range(18)]  # the hand walks out of the zone
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands(path))  # type: ignore[arg-type]
+    found: list[Event] = []
+    for k, ts in enumerate([k / 10 for k in range(10)] + [2.0]):  # 1.1 s with no frames before the last one
+        img = np.full((360, 640, 3), 228, np.uint8)
+        img[100:140, 60 + 3 * k : 100 + 3 * k] = 40  # motion in the person box, so every frame is scanned
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=ts, width=640, height=360)
+        track = Track(frame=ref, track_id=1, bbox=(20, 60, 560, 200), score=0.9)
+        found += det.update(ref, img, [track])
+    assert len(found) == 1  # the reach is over, with the shopper still there: the next one starts fresh
+
+
 @pytest.mark.parametrize("dt", [0.1, 0.2])
 def test_a_hand_sweeping_across_the_zone_is_not_a_held_touch_but_a_slow_one_is(dt: float) -> None:
     def trial(step: int) -> int:
