@@ -250,9 +250,10 @@ def test_a_contrast_change_with_glare_alone_is_not_a_moved_product_but_a_moved_o
     assert classify(before, lit(shelf([True] * 6)))[0] == "put_back"
 
 
-def test_a_local_glare_blob_alone_is_not_a_moved_product_but_a_moved_one_under_it_still_is() -> None:
+@pytest.mark.parametrize("cx", [150, 60])  # the blob over a product face, and over the shelf end
+def test_a_local_glare_blob_alone_is_not_a_moved_product_but_a_moved_one_under_it_still_is(cx: int) -> None:
     yy, xx = np.mgrid[0:80, 0:300]
-    glare = 90 * np.exp(-((xx - 150) ** 2 + (yy - 60) ** 2) / (2 * 22.0**2))[..., None]
+    glare = 90 * np.exp(-((xx - cx) ** 2 + (yy - 60) ** 2) / (2 * 22.0**2))[..., None]
 
     def glared(img: np.ndarray) -> np.ndarray:
         return np.clip(img.astype(np.float32) + glare, 0, 255).astype(np.uint8)

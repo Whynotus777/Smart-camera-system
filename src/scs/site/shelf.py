@@ -52,6 +52,7 @@ MARGIN = 16  # px of context around a zone that the before/after alignment also 
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
 LIGHT_GAIN = (0.6, 1.6)  # contrast change a lighting fit may explain
 GLARE_WINDOW = 81  # px, odd: the median window that follows a glare blob but not a product
+GLARE_SMOOTH = 8.0  # px, sigma that rounds the median's steps into a blob
 LIGHT_INLIER = 20.0  # grey levels a pixel may sit from the lighting fit and still be fitted
 STRUCTURE_LEVEL = 20.0  # smeared gradient change a changed pixel needs nearby: brighter alone is not moved
 MAX_WAIT = 30  # frames a reach waits for its zone to clear of people before it is dropped, never guessed
@@ -165,11 +166,15 @@ def _gain_offset(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
 
 def _without_glare(g0: np.ndarray, g1: np.ndarray) -> np.ndarray:
     """g1 less the smooth brightness a local glare adds: the median of g1 - g0 over a window wider than a
-    product follows a glare blob, and a moved product, under half the window, leaves it alone."""
+    product follows a glare blob and a moved product, under half the window, leaves it alone. The median
+    flattens a blob's peak, so a second pass takes what the first left, each pass smoothed."""
     import cv2
 
-    diff = np.clip(g1 - g0 + 128, 0, 255).astype(np.uint8)
-    return np.asarray(g1 - (cv2.medianBlur(diff, GLARE_WINDOW).astype(np.float32) - 128), np.float32)
+    for _ in range(2):
+        diff = np.clip(g1 - g0 + 128, 0, 255).astype(np.uint8)
+        glare = cv2.medianBlur(diff, GLARE_WINDOW).astype(np.float32) - 128
+        g1 = np.asarray(g1 - cv2.GaussianBlur(glare, (0, 0), GLARE_SMOOTH), np.float32)
+    return g1
 
 
 def _changed(g0: np.ndarray, g1: np.ndarray, inside: np.ndarray) -> np.ndarray:
