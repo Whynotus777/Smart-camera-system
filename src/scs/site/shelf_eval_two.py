@@ -131,8 +131,9 @@ def _shopper(
         visits.append(visit)
 
 
-def episodes_two(seed: int, n: int = 30, cross: float = 0.3):  # noqa: ANN201 (frames and the visits behind them)
-    """Frames (ts, image, [box per shopper or None]) for two shoppers of n reaches each, and their visits."""
+def episodes_two(seed: int, n: int = 30, cross: float = 0.3, wrists: list | None = None):  # noqa: ANN201 (frames, visits)
+    """Frames (ts, image, [box per shopper or None]) for two shoppers of n reaches each, and their visits.
+    A list passed as wrists gets each frame's drawn wrist (px) per shopper, for a pose-wrist eval."""
     rng = np.random.default_rng(seed)
     scene = TwoScene(rng)
     actors = [Actor(tuple(map(int, rng.integers(40, 200, 3)))) for _ in range(2)]
@@ -152,6 +153,8 @@ def episodes_two(seed: int, n: int = 30, cross: float = 0.3):  # noqa: ANN201 (f
                 step.append(None)
         if not any(step):
             frames.append((now[0], scene.render(None, None, None, (0, 0))[0], [None, None]))
+            if wrists is not None:
+                wrists.append([None, None])
             continue
         a, b = step
         scene.lean, scene.linger = actors[0].lean, bool(a and a[3])
@@ -165,6 +168,8 @@ def episodes_two(seed: int, n: int = 30, cross: float = 0.3):  # noqa: ANN201 (f
             actors[1].side = -1 if b[4] and b[4].zone == "s1" else 1
             boxes[1] = scene.draw(img, actors[1], b[0], b[1], b[2])
         frames.append((now[0], img, boxes))
+        if wrists is not None:
+            wrists.append([a[1] if a else None, b[1] if b else None])
     return frames, visits
 
 

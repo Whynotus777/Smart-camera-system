@@ -497,16 +497,18 @@ def _jump_trial(frames_present: int = 11) -> tuple[list[int | None], list[Event]
 
 
 @pytest.mark.parametrize(
-    ("wrist", "hand_x"), [({1: (336 / 640, 70 / 360)}, 336), (None, 516)]
+    ("wrist", "hand_x"), [({1: (336 / 640, 70 / 360)}, 336), ({1: None}, None), (None, 516)]
 )  # the stub draws its hand 16 px right of the path point
-def test_a_pose_wrist_is_the_hand_where_given_and_the_hand_detector_is_the_fallback(wrist, hand_x) -> None:
+def test_a_pose_wrist_is_the_hand_where_given_none_clears_it_and_the_detector_is_the_fallback(
+    wrist, hand_x
+) -> None:
     det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands([(500, 70)] * 20))  # type: ignore[arg-type]
     for k in range(10):
         img = np.full((360, 640, 3), 228, np.uint8)
         img[100:140, 60 + 3 * k : 100 + 3 * k] = 40
         ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
         det.update(ref, img, [Track(frame=ref, track_id=1, bbox=(20, 60, 560, 200), score=0.9)], wrist)
-    assert round(det.hand[1][0] * 640) == hand_x
+    assert (None if 1 not in det.hand else round(det.hand[1][0] * 640)) == hand_x
 
 
 def test_a_long_stretch_of_motion_in_a_zone_is_a_reach_though_the_hand_was_never_seen_inside() -> None:

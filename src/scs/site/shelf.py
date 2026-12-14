@@ -689,10 +689,11 @@ class MotionInteractionDetector:
         frame: FrameRef,
         img: np.ndarray,
         tracks: Sequence[Track],
-        wrists: Mapping[int, tuple[float, float]] | None = None,
+        wrists: Mapping[int, tuple[float, float] | None] | None = None,
     ) -> list[Event]:
-        """wrists: a pose model's wrist per track id, as (x, y) fractions of the frame. Where one is given it
-        is the hand; the hand detector (or the motion proxy) stays the fallback for everyone else."""
+        """wrists: a pose model's wrist per track id, as (x, y) fractions of the frame, or None where it sees
+        none. Where a track is listed that is the hand; the hand detector (or the motion proxy) stays the
+        fallback for every track the pose model does not cover."""
         import cv2
 
         self.clock.tick(frame.ts)
@@ -701,7 +702,10 @@ class MotionInteractionDetector:
         else:
             self._hands(frame, img, tracks)
         for track_id, wrist in (wrists or {}).items():
-            self.hand[track_id] = wrist
+            if wrist is None:
+                self.hand.pop(track_id, None)
+            else:
+                self.hand[track_id] = wrist
         rects = {z.id: _rect(z) for z in self.zones}
         owner: dict[int | None, str] = {}  # each track reaches into exactly one overlapping zone
         covered: set[str] = set()
