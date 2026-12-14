@@ -292,7 +292,8 @@ class ShelfChange:
                     self.late.discard(zone)
                 self.ended[zone] = float(e.data.get("t_end", e.ts))
                 # a reach begun while an earlier one on its zone settled takes the quiet crop between them
-                now = crop(img, by_id[zone], MARGIN) if zone in occluded else None  # split off: person stays
+                stays = zone in occluded and e.source == MOTION_SOURCE  # closed under a person who stays:
+                now = crop(img, by_id[zone], MARGIN) if stays else None  # its after-view is now
                 self.pending.append(_Pending(e, before=view, after=now))
                 if now is not None:
                     self.before[zone] = now  # the next reach from this visit starts from what this one left

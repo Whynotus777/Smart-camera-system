@@ -19,6 +19,7 @@ from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
 from scs.site.shelf import (
     MAX_WAIT,
+    MOTION_SOURCE,
     SHELF_SCHEMA,
     MotionInteractionDetector,
     ShelfChange,
@@ -672,7 +673,8 @@ def test_a_hand_that_stays_out_of_the_zone_ends_the_reach_even_while_the_shopper
 
 def test_a_reach_split_off_a_lingering_shopper_starts_from_what_the_first_one_left() -> None:
     z, change, actions = ZONES[0].id, ShelfChange("store-x", "cam", ZONES), []
-    first, second = reach_event(z), reach_event(z).model_copy(update={"event_id": "e2", "ts": 1.6})
+    first = reach_event(z).model_copy(update={"source": MOTION_SOURCE})
+    second = first.model_copy(update={"event_id": "e2", "ts": 1.6})
     # a shopper takes a product, the reach is split off while they linger, they put it back and leave
     frames = [(FULL, False, None)] * 8 + [(ONE_GONE, True, None)] * 3 + [(ONE_GONE, True, first)]
     frames += [(FULL, True, None)] * 3 + [(FULL, False, second)] + [(FULL, False, None)] * 8
@@ -681,3 +683,15 @@ def test_a_reach_split_off_a_lingering_shopper_starts_from_what_the_first_one_le
         out = change.update(_shelf_frame(products), here, [closed] if closed else [], here, ts=k * 0.1)
         actions += [e.data["action"] for e in out]
     assert actions == ["pickup", "put_back"]
+
+
+def test_a_pose_reach_closed_under_a_lingering_shopper_still_waits_for_the_zone_to_clear() -> None:
+    z, change, actions = ZONES[0].id, ShelfChange("store-x", "cam", ZONES), []
+    first = reach_event(z)  # source "t": not the motion detector's
+    frames = [(FULL, False, None)] * 8 + [(ONE_GONE, True, first)] + [(ONE_GONE, True, None)] * 3
+    frames += [(FULL, True, None)] * 3 + [(FULL, False, None)] * 8
+    for k, (products, busy, closed) in enumerate(frames):
+        here = {z} if busy else set()
+        out = change.update(_shelf_frame(products), here, [closed] if closed else [], here, ts=k * 0.1)
+        actions += [e.data["action"] for e in out]
+    assert actions == ["touch"]  # judged on the cleared shelf, not on the view while the person stood there
