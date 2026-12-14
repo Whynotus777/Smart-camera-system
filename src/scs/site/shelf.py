@@ -51,6 +51,7 @@ SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
 LIGHT_GAIN = (0.6, 1.6)  # contrast change a lighting fit may explain
+GLARE_WINDOW = 81  # px, odd: the median window that follows a glare blob but not a product
 LIGHT_INLIER = 20.0  # grey levels a pixel may sit from the lighting fit and still be fitted
 STRUCTURE_LEVEL = 20.0  # smeared gradient change a changed pixel needs nearby: brighter alone is not moved
 MAX_WAIT = 30  # frames a reach waits for its zone to clear of people before it is dropped, never guessed
@@ -162,6 +163,15 @@ def _gain_offset(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
     return np.asarray(gain * src + offset, np.float32)
 
 
+def _without_glare(g0: np.ndarray, g1: np.ndarray) -> np.ndarray:
+    """g1 less the smooth brightness a local glare adds: the median of g1 - g0 over a window wider than a
+    product follows a glare blob, and a moved product, under half the window, leaves it alone."""
+    import cv2
+
+    diff = np.clip(g1 - g0 + 128, 0, 255).astype(np.uint8)
+    return np.asarray(g1 - (cv2.medianBlur(diff, GLARE_WINDOW).astype(np.float32) - 128), np.float32)
+
+
 def _changed(g0: np.ndarray, g1: np.ndarray, inside: np.ndarray) -> np.ndarray:
     """The zone pixels that changed by DIFF_LEVEL where the structure changed too: glare and lighting
     steps shift brightness smoothly and leave edges alone; a moved product changes both."""
@@ -191,6 +201,7 @@ def classify(
         after = np.roll(np.roll(after, -dy, 0), -dx, 1)
         g1 = np.roll(np.roll(g1, -dy, 0), -dx, 1)
     lit = [g1 + float(np.clip(np.median(g0) - np.median(g1), -60, 60)), _gain_offset(g1, g0)]
+    lit.append(_without_glare(g0, lit[1]))
     if margin:
         inner = (slice(margin, -margin), slice(margin, -margin))
         before, after, g0, lit = before[inner], after[inner], g0[inner], [g[inner] for g in lit]
