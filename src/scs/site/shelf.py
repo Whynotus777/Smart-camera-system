@@ -26,7 +26,12 @@ Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
 NOMINAL_DT = 0.1  # s between frames that the frame counts below are written for (10 fps)
 HAND_MOVED_MIN = 1  # frames of motion in the zone a detected-hand reach needs
-HAND_STILL_MIN = 5  # frames a detected hand held in the zone makes a touch with no motion at all
+HAND_STILL_MIN = (
+    5  # frames a detected hand in the zone makes a touch with no motion at all, wherever it moves
+)
+# A hand that stays within one hand window (WIN) is held, not passing: a person crosses a zone in about
+# 0.3 s, so a held hand is a touch once it has stayed one frame longer than that.
+HAND_HELD_MIN = 4  # frames (0.4 s at NOMINAL_DT) a held hand in the zone makes a touch with no motion at all
 HAND_SCORE_SLACK = 0.15  # score a hand may trail an off-shelf best one by and still win for being at a shelf
 SAME_PERSON_OVERLAP = 0.2  # least IoU between a track's consecutive boxes for them to be one person
 MOVED_FRAC = 0.1  # share of its height a person box edge must shift to count as a person who moved
@@ -421,6 +426,8 @@ class _Reach:
     moved: int = 0  # of those, frames with in-zone motion
     hand_out: int = 0  # consecutive frames the detected hand stayed outside the zone after being in it
     inside: int = 0  # of those, frames with the hand inside the zone (a pass-through is not a reach)
+    hand_lo: tuple[float, float] = (1.0, 1.0)  # the box around the hand's places in the zone, as frame shares
+    hand_hi: tuple[float, float] = (0.0, 0.0)
     t_enter: float = 0.0
     t_last: float = 0.0
     track_id: int | None = None
@@ -634,6 +641,9 @@ class MotionInteractionDetector:
                 ex, ey = HAND_EDGE_PX / frame.width, HAND_EDGE_PX / frame.height
                 near_in = hand is not None and x0 - ex <= hand[0] <= x1 + ex and y0 - ey <= hand[1] <= y1 + ey
                 r.inside += int(near_in)
+                if near_in and hand is not None:
+                    r.hand_lo = (min(r.hand_lo[0], hand[0]), min(r.hand_lo[1], hand[1]))
+                    r.hand_hi = (max(r.hand_hi[0], hand[0]), max(r.hand_hi[1], hand[1]))
                 r.hand_out = 0 if near_in else r.hand_out + int(hand is not None and r.inside > 0)
                 if r.hand_out < self.clock.n(HAND_OUT_MIN):
                     continue
@@ -646,8 +656,20 @@ class MotionInteractionDetector:
                         r.moved >= self.clock.n(self.cfg.enter_frames)
                         and r.inside >= self.clock.n(self.cfg.enter_frames)
                     )
-                    still = (  # a hand held in the zone is a touch even where nothing moves
-                        self.hands is not None and r.inside >= self.clock.n(HAND_STILL_MIN)
+                    held = (
+                        max(  # how far the hand went while in the zone, px
+                            (r.hand_hi[0] - r.hand_lo[0]) * frame.width,
+                            (r.hand_hi[1] - r.hand_lo[1]) * frame.height,
+                        )
+                        <= WIN
+                    )
+                    still = (
+                        self.hands is not None
+                        and (  # a hand kept in the zone is a touch where nothing moves
+                            r.inside >= self.clock.n(HAND_STILL_MIN)
+                            or held
+                            and r.inside >= self.clock.n(HAND_HELD_MIN)
+                        )
                     )
                     relaxed = (  # a detected hand needs less motion, but only an item change may vouch for it
                         self.hands is not None

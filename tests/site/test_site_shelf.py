@@ -389,12 +389,13 @@ def test_a_short_put_back_with_a_detected_hand_emits_an_event_without_a_second_m
 
 
 @pytest.mark.parametrize(
-    ("dt", "frames_held", "events"), [(0.1, 6, 1), (0.1, 3, 0), (0.2, 3, 1), (0.2, 2, 0)]
+    ("dt", "frames_held", "events"),
+    [(0.1, 6, 1), (0.1, 4, 1), (0.1, 3, 0), (0.2, 3, 1), (0.2, 2, 1), (0.2, 1, 0)],
 )
 def test_a_hand_held_in_the_zone_is_a_reach_with_no_motion_but_a_brief_pass_is_not(
     dt: float, frames_held: int, events: int
 ) -> None:
-    """The hold is half a second whatever the frame gap: 5 frames at 10 fps, 3 at 5 fps."""
+    """A held hand makes a touch after 0.4 s whatever the frame gap: 4 frames at 10 fps, 2 at 5 fps."""
     det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=StubHands((180, 70)))  # type: ignore[arg-type]
     img, found = np.full((360, 640, 3), 228, np.uint8), []
     for k in range(14):
@@ -695,3 +696,24 @@ def test_a_pose_reach_closed_under_a_lingering_shopper_still_waits_for_the_zone_
         out = change.update(_shelf_frame(products), here, [closed] if closed else [], here, ts=k * 0.1)
         actions += [e.data["action"] for e in out]
     assert actions == ["touch"]  # judged on the cleared shelf, not on the view while the person stood there
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2])
+def test_a_hand_sweeping_across_the_zone_is_not_a_held_touch_but_a_slow_one_is(dt: float) -> None:
+    def trial(step: int) -> int:
+        path = [(70 + step * k, 70) for k in range(8)]
+        det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands(path))  # type: ignore[arg-type]
+        found: list[Event] = []
+        for k in range(16):
+            img = np.full((360, 640, 3), 228, np.uint8)
+            img[150:190, 60 + 3 * k : 100 + 3 * k] = 40  # motion below the zone: every frame is scanned
+            ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k * dt, width=640, height=360)
+            tracks = (
+                [Track(frame=ref, track_id=1, bbox=(20, 60, 560, 200), score=0.9)]
+                if 2 <= k < 2 + round(0.4 / dt)
+                else []
+            )
+            found += det.update(ref, img, tracks)
+        return len(found)
+
+    assert (trial(WIN + 8), trial(2)) == (0, 1)
