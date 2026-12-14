@@ -655,3 +655,29 @@ def test_a_new_person_under_the_same_track_id_has_not_moved_just_by_arriving() -
         track = Track(frame=ref, track_id=1, bbox=(x0, 60, x1, y1), score=0.9)
         det.update(ref, img.copy(), [track])
     assert not det._moved(track)
+
+
+def test_a_hand_that_stays_out_of_the_zone_ends_the_reach_even_while_the_shopper_lingers() -> None:
+    path = [(180, 70)] * 6 + [(400, 70)] * 12 + [(180, 70)] * 6
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands(path))  # type: ignore[arg-type]
+    found: list[Event] = []
+    for k in range(34):
+        img = np.full((360, 640, 3), 228, np.uint8)
+        img[100:140, 60 + 3 * k : 100 + 3 * k] = 40  # motion in the person box, so every frame is scanned
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        tracks = [Track(frame=ref, track_id=1, bbox=(20, 60, 560, 200), score=0.9)] if k < 28 else []
+        found += det.update(ref, img, tracks)
+    assert len(found) == 2
+
+
+def test_a_reach_split_off_a_lingering_shopper_starts_from_what_the_first_one_left() -> None:
+    z, change, actions = ZONES[0].id, ShelfChange("store-x", "cam", ZONES), []
+    first, second = reach_event(z), reach_event(z).model_copy(update={"event_id": "e2", "ts": 1.6})
+    # a shopper takes a product, the reach is split off while they linger, they put it back and leave
+    frames = [(FULL, False, None)] * 8 + [(ONE_GONE, True, None)] * 3 + [(ONE_GONE, True, first)]
+    frames += [(FULL, True, None)] * 3 + [(FULL, False, second)] + [(FULL, False, None)] * 8
+    for k, (products, busy, closed) in enumerate(frames):
+        here = {z} if busy else set()
+        out = change.update(_shelf_frame(products), here, [closed] if closed else [], here, ts=k * 0.1)
+        actions += [e.data["action"] for e in out]
+    assert actions == ["pickup", "put_back"]

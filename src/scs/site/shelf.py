@@ -32,6 +32,7 @@ SAME_PERSON_OVERLAP = 0.2  # least IoU between a track's consecutive boxes for t
 MOVED_FRAC = 0.1  # share of its height a person box edge must shift to count as a person who moved
 MOVED_FRAMES = 10  # frames (1 s at NOMINAL_DT) in which that shift is looked for
 TRAIL = 64  # person boxes kept per track for that look
+HAND_OUT_MIN = 10  # frames a detected hand stays outside the zone before the reach is over
 HAND_EDGE_PX = 3.0  # pixels outside the zone edge that still count as the hand inside it
 HAND_INSIDE_MIN = 2  # frames the detected hand must stay inside the zone
 RESCAN = 10  # frames after which a still person box is scanned for hands anyway
@@ -224,6 +225,9 @@ class _Pending:
     quiet: int = 0
     waited: int = 0  # frames spent waiting for the zone to clear of people
     before: np.ndarray | None = None  # the zone's clean view from before this reach
+    after: np.ndarray | None = (
+        None  # the view at the moment a reach was split off: it need not wait for the zone
+    )
 
 
 @dataclass
@@ -288,7 +292,10 @@ class ShelfChange:
                     self.late.discard(zone)
                 self.ended[zone] = float(e.data.get("t_end", e.ts))
                 # a reach begun while an earlier one on its zone settled takes the quiet crop between them
-                self.pending.append(_Pending(e, before=view))
+                now = crop(img, by_id[zone], MARGIN) if zone in occluded else None  # split off: person stays
+                self.pending.append(_Pending(e, before=view, after=now))
+                if now is not None:
+                    self.before[zone] = now  # the next reach from this visit starts from what this one left
         for zid in [
             z for z in self.before if z not in busy and all(p.event.zone_id != z for p in self.pending)
         ]:
@@ -297,8 +304,8 @@ class ShelfChange:
         out, keep = [], []
         for p in self.pending:
             zid = p.event.zone_id or ""
-            p.quiet = 0 if zid in busy else p.quiet + 1
-            p.waited += zid in busy
+            p.quiet = 0 if zid in busy and p.after is None else p.quiet + 1
+            p.waited += zid in busy and p.after is None
             if p.waited > max_wait:
                 self.drop(zid, "never_cleared")
                 if not any(q is not p and q.event.zone_id == zid for q in self.pending):
@@ -308,8 +315,8 @@ class ShelfChange:
                 keep.append(p)
                 continue
             before = p.before
-            after = crop(img, by_id[zid], MARGIN)
-            if not any(q.event.zone_id == zid for q in keep):
+            after = p.after if p.after is not None else crop(img, by_id[zid], MARGIN)
+            if p.after is None and not any(q.event.zone_id == zid for q in keep):
                 self.before.pop(zid, None)
             if before is None or before.shape != after.shape:  # no clean view from before the reach: no event
                 self.drop(zid, "no_before_view")
@@ -411,6 +418,7 @@ class _Reach:
     streak_out: int = 0
     frames: int = 0  # frames the person box overlapped the zone
     moved: int = 0  # of those, frames with in-zone motion
+    hand_out: int = 0  # consecutive frames the detected hand stayed outside the zone after being in it
     inside: int = 0  # of those, frames with the hand inside the zone (a pass-through is not a reach)
     t_enter: float = 0.0
     t_last: float = 0.0
@@ -625,9 +633,13 @@ class MotionInteractionDetector:
                 ex, ey = HAND_EDGE_PX / frame.width, HAND_EDGE_PX / frame.height
                 near_in = hand is not None and x0 - ex <= hand[0] <= x1 + ex and y0 - ey <= hand[1] <= y1 + ey
                 r.inside += int(near_in)
-                continue
-            if r.frames:
+                r.hand_out = 0 if near_in else r.hand_out + int(hand is not None and r.inside > 0)
+                if r.hand_out < self.clock.n(HAND_OUT_MIN):
+                    continue
+                r.streak_out = self.clock.n(self.cfg.exit_frames)  # the hand left for good: the reach is over
+            elif r.frames:
                 r.streak_out += 1
+            if r.frames:
                 if r.streak_out >= self.clock.n(self.cfg.exit_frames):
                     strict = (  # the original rule: enough motion and the hand inside
                         r.moved >= self.clock.n(self.cfg.enter_frames)
