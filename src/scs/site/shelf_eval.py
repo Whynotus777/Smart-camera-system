@@ -377,6 +377,10 @@ def run(
             busy = motion.busy
         out += change.update(img, busy, closed, covered_zones(zones, tracks, ref) if path == "pose" else ())
         spent.append(time.perf_counter() - t0)
+    reaches = (
+        pose_det.flush() if path == "pose" else motion.flush()
+    )  # end of stream, as the live service does
+    out += change.flush(reaches)  # unclassified: no settled after-view exists
     return out, 1000 * float(np.mean(spent)) if spent else 0.0
 
 
@@ -387,6 +391,8 @@ def score(events: list[Event], truth: list[Truth]) -> dict[str, dict[str, float]
     pred = dict.fromkeys(ACTIONS, 0)
     for e in events:
         a = e.data["action"]
+        if a is None:  # flushed at the end of the stream: counted apart, not scored
+            continue
         pred[a] += 1
         for j, g in enumerate(truth):
             if (
@@ -425,7 +431,13 @@ def evaluate(seed: int = 7, n: int = 60, view: str = "front") -> dict:
             run(path, frames, cfg, SCENES[view].zones) for _ in range(PASSES if path == "motion_hand" else 1)
         ]
         events, ms = passes[0][0], min(m for _, m in passes)  # best pass: transient load inflates only some
-        report[path] = {"ms_per_frame": round(ms, 2), "events": len(events), "by_type": score(events, truth)}
+        unclassified = sum(e.data["action"] is None for e in events)
+        report[path] = {
+            "ms_per_frame": round(ms, 2),
+            "events": len(events) - unclassified,
+            "unclassified_at_end_of_stream": unclassified,
+            "by_type": score(events, truth),
+        }
     return report
 
 

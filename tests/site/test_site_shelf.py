@@ -18,7 +18,7 @@ from scs.site.hands import WIN, features
 from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
 from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, MotionInteractionDetector, ShelfChange, align, classify
-from scs.site.shelf_eval import ZONES, episodes, evaluate, hand_detector, sprite
+from scs.site.shelf_eval import ZONES, Truth, episodes, evaluate, hand_detector, score, sprite
 
 # Measured on seed 7 (60 reaches per view, 640x360) and set just under it. The overhead box + motion path
 # barely finds overhead reaches (it needs a top-down hand detector), so its recall floors are low on purpose
@@ -388,3 +388,22 @@ def test_a_hand_just_outside_the_zone_edge_counts_as_inside_but_a_hand_further_o
         tracks = [Track(frame=ref, track_id=1, bbox=(20, 60, 350, 200), score=0.9)] if 2 <= k < 8 else []
         found += det.update(ref, img.copy(), tracks)
     assert len(found) == events and all(e.zone_id == "s1" for e in found)
+
+
+def test_reaches_flushed_at_the_end_of_the_stream_are_counted_apart_and_not_scored() -> None:
+    truth = [Truth("s1", 1.0, 1.5, "pickup")]
+    pickup = Event(
+        event_id="e1",
+        type=EventType.SHELF_INTERACTION,
+        camera_id="cam",
+        ts=1.0,
+        track_id=1,
+        zone_id="s1",
+        confidence=0.9,
+        source="test",
+        data={"action": "pickup", "t_end": 1.5},
+    )
+    flushed = pickup.model_copy(update={"event_id": "e2", "data": {"action": None, "t_end": 1.5}})
+    assert score([pickup, flushed], truth) == score([pickup], truth)
+    linger = evaluate(seed=7, n=60, view="overhead_linger")["motion_hand"]
+    assert linger["unclassified_at_end_of_stream"] == 1  # the last reach is still open when the stream ends
