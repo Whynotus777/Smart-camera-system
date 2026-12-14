@@ -31,6 +31,7 @@ HAND_STILL_MIN = (
 )
 # A hand that stays within one hand window (WIN) is held, not passing: a person crosses a zone in about
 # 0.3 s, so a held hand is a touch once it has stayed one frame longer than that.
+HAND_MOVED_LONG = 8  # frames of motion in the zone that make a reach whose hand was never seen inside it
 HAND_HELD_MIN = 4  # frames (0.4 s at NOMINAL_DT) a held hand in the zone makes a touch with no motion at all
 HAND_SCORE_SLACK = 0.15  # score a hand may trail an off-shelf best one by and still win for being at a shelf
 SAME_PERSON_OVERLAP = 0.2  # least IoU between a track's consecutive boxes for them to be one person
@@ -700,9 +701,12 @@ class MotionInteractionDetector:
                         and r.moved >= self.clock.n(HAND_MOVED_MIN)
                         and r.inside >= self.clock.n(HAND_INSIDE_MIN)
                     )
-                    if strict or still or relaxed:
+                    long = self.hands is not None and r.moved >= self.clock.n(HAND_MOVED_LONG)
+                    if strict or still or relaxed or long:  # a long one is weak: an item change must vouch
                         out.append(
-                            self._event(z, r, weak=not (strict or still), touch_only=not (strict or relaxed))
+                            self._event(
+                                z, r, weak=not (strict or still), touch_only=not (strict or relaxed or long)
+                            )
                         )
                     self.reach[z.id] = _Reach()
         return out

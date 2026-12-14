@@ -496,6 +496,19 @@ def _jump_trial(frames_present: int = 11) -> tuple[list[int | None], list[Event]
     return xs, found, det
 
 
+def test_a_long_stretch_of_motion_in_a_zone_is_a_reach_though_the_hand_was_never_seen_inside() -> None:
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands([(500, 70)] * 40))  # type: ignore[arg-type]
+    found: list[Event] = []
+    for k in range(30):
+        img = np.full((360, 640, 3), 228, np.uint8)
+        img[60:130, 60 + 8 * k : 120 + 8 * k] = 40  # something keeps moving in the zone
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        tracks = [Track(frame=ref, track_id=1, bbox=(20, 60, 560, 200), score=0.9)] if 2 <= k < 16 else []
+        found += det.update(ref, img, tracks)
+    assert len(found) == 1
+    assert found[0].data["needs_change"]  # weak: only an item change in the shelf crop keeps it
+
+
 def test_a_hand_jumping_out_of_the_zone_mid_reach_keeps_its_previous_position() -> None:
     xs, _, det = _jump_trial()
     assert set(xs[2:13]) == {336}
