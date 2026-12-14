@@ -17,7 +17,15 @@ from scs.site.eventlog import EventLog
 from scs.site.hands import WIN, features
 from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
-from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, MotionInteractionDetector, ShelfChange, align, classify
+from scs.site.shelf import (
+    MAX_WAIT,
+    SHELF_SCHEMA,
+    MotionInteractionDetector,
+    ShelfChange,
+    align,
+    classify,
+    zone_rect,
+)
 from scs.site.shelf_eval import ZONES, Truth, episodes, evaluate, hand_detector, score, sprite
 
 # Measured on seed 7 (60 reaches per view, 640x360) and set just under it. The overhead box + motion path
@@ -479,7 +487,60 @@ def test_a_hand_that_really_leaves_the_zone_and_the_shopper_who_follows_close_th
         img = np.full((360, 640, 3), 228, np.uint8)
         img[100:140, 60 + 3 * k : 100 + 3 * k] = 40
         ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
-        box = (20, 60, 560, 200) if k < 6 else (380, 60, 620, 200)  # the shopper moves off the shelf
+        box = (20, 60, 560, 200) if k < 8 else (380, 60, 620, 200)  # the shopper moves off the shelf
+        # once the still hand has been inside long enough (5 frames) for the reach to count
         tracks = [Track(frame=ref, track_id=1, bbox=box, score=0.9)] if 2 <= k < 16 else []
         found += det.update(ref, img, tracks)
-    assert len(found) <= 1 and not det.reach["s1"].frames
+    assert len(found) == 1 and found[0].zone_id == "s1" and not det.reach["s1"].frames
+
+
+def _shelf_frame(products: list[bool]) -> np.ndarray:
+    img = np.full((360, 640, 3), 228, np.uint8)
+    x0, y0, _, y1 = zone_rect(ZONES[0], 640, 360)
+    view = shelf(products)
+    img[y0:y1, x0 : x0 + view.shape[1]] = cv2.resize(view, (view.shape[1], y1 - y0))
+    return img
+
+
+def _back_to_back(steps: list[tuple[list[bool], int, int, int]], dt: float) -> tuple[list[str], dict]:
+    """Runs ShelfChange on s1 over (products, busy, reach closed, frames) steps; returns actions and drops."""
+    z = ZONES[0].id
+    change, actions, k = ShelfChange("store-x", "cam", ZONES), [], 0
+    for products, busy, closed, n in steps:
+        for _ in range(n):
+            out = change.update(
+                _shelf_frame(products), {z} if busy else set(), [reach_event(z)] if closed else [], ts=k * dt
+            )
+            actions += [e.data["action"] for e in out]
+            closed, k = 0, k + 1
+    return actions, change.dropped
+
+
+FULL, ONE_GONE, TWO_GONE = [True] * 6, [False] + [True] * 5, [False, False] + [True] * 4
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2])
+def test_a_reach_right_after_the_previous_one_settled_still_gets_a_before_view(dt: float) -> None:
+    steps = [
+        (FULL, 0, 0, 8), (FULL, 1, 0, 4), (ONE_GONE, 0, 1, 1), (ONE_GONE, 0, 0, 1),
+        (ONE_GONE, 1, 0, 4), (TWO_GONE, 0, 1, 1), (TWO_GONE, 0, 0, 4),
+    ]  # fmt: skip
+    assert _back_to_back(steps, dt) == (["pickup", "pickup"], {})
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2])
+def test_a_reach_that_begins_while_the_previous_one_settles_gets_the_view_between_them(dt: float) -> None:
+    steps = [
+        (FULL, 0, 0, 8), (FULL, 1, 0, 4), (ONE_GONE, 0, 1, 1),
+        (ONE_GONE, 1, 0, 4), (TWO_GONE, 0, 1, 1), (TWO_GONE, 0, 0, 4),
+    ]  # fmt: skip
+    assert _back_to_back(steps, dt) == (["pickup", "pickup"], {})
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2])
+def test_a_back_to_back_reach_that_moved_no_item_is_not_reported_as_a_touch(dt: float) -> None:
+    steps = [
+        (FULL, 0, 0, 8), (FULL, 1, 0, 4), (ONE_GONE, 0, 1, 1), (ONE_GONE, 0, 0, 1),
+        (ONE_GONE, 1, 0, 4), (ONE_GONE, 0, 1, 1), (ONE_GONE, 0, 0, 4),
+    ]  # fmt: skip
+    assert _back_to_back(steps, dt) == (["pickup"], {("s1", "weak_touch"): 1})

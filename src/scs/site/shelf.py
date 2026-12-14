@@ -195,6 +195,7 @@ class _Pending:
     event: Event
     quiet: int = 0
     waited: int = 0  # frames spent waiting for the zone to clear of people
+    before: np.ndarray | None = None  # the zone's clean view from before this reach
 
 
 @dataclass
@@ -208,6 +209,9 @@ class ShelfChange:
     zones_version: int = 1
     quiet: dict[str, deque[np.ndarray]] = field(default_factory=dict)
     before: dict[str, np.ndarray] = field(default_factory=dict)
+    late: set[str] = field(default_factory=set)  # zones whose before-view came from the kept last quiet crop
+    # last quiet crop per zone, kept after its queue is cleared
+    seen: dict[str, np.ndarray] = field(default_factory=dict)
     pending: list[_Pending] = field(default_factory=list)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
     running: list[Future[Event]] = field(default_factory=list)
@@ -231,8 +235,11 @@ class ShelfChange:
         lead, settle, max_wait = (self.clock.n(n) for n in (LEAD_FRAMES, SETTLE_FRAMES, MAX_WAIT))
         busy = busy | set(occluded)
         for zid in busy:
-            if self.quiet.get(zid) and zid not in self.before:
-                self.before[zid] = self.quiet[zid][0]
+            if zid not in self.before and (self.quiet.get(zid) or zid in self.seen):
+                # the lead-old quiet crop, else the last quiet crop when the previous reach cleared the queue
+                self.before[zid] = self.quiet[zid][0] if self.quiet.get(zid) else self.seen[zid]
+                if not self.quiet.get(zid):
+                    self.late.add(zid)
         for z in self.zones:
             if z.id in busy or any(p.event.zone_id == z.id for p in self.pending):
                 self.quiet.pop(z.id, None)  # whatever happens while people are there makes old crops stale
@@ -241,7 +248,16 @@ class ShelfChange:
                 if held is None or held.maxlen != lead:
                     held = self.quiet[z.id] = deque(held or (), maxlen=lead)
                 held.append(crop(img, z, MARGIN))
-        self.pending += [_Pending(e) for e in closed if e.zone_id in by_id]
+                self.seen[z.id] = held[-1]
+        for e in closed:
+            if e.zone_id in by_id:
+                earlier = any(p.event.zone_id == e.zone_id for p in self.pending)
+                view = self.seen.get(e.zone_id) if earlier else self.before.get(e.zone_id)
+                if earlier or e.zone_id in self.late:
+                    e = e.model_copy(update={"data": {**e.data, "needs_change": True}})
+                    self.late.discard(e.zone_id)
+                # a reach begun while an earlier one on its zone settled takes the quiet crop between them
+                self.pending.append(_Pending(e, before=view))
         for zid in [
             z for z in self.before if z not in busy and all(p.event.zone_id != z for p in self.pending)
         ]:
@@ -260,11 +276,10 @@ class ShelfChange:
             if p.quiet < settle:
                 keep.append(p)
                 continue
-            if not any(q is not p and q.event.zone_id == zid for q in keep):
-                before = self.before.pop(zid, None)
-            else:
-                before = self.before.get(zid)
+            before = p.before
             after = crop(img, by_id[zid], MARGIN)
+            if not any(q.event.zone_id == zid for q in keep):
+                self.before.pop(zid, None)
             if before is None or before.shape != after.shape:  # no clean view from before the reach: no event
                 self.drop(zid, "no_before_view")
                 continue
