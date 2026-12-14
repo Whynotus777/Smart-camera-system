@@ -234,6 +234,21 @@ def test_glare_and_a_lighting_step_alone_are_not_a_moved_product() -> None:
     assert classify(before, lit)[0] == "touch"
 
 
+@pytest.mark.parametrize(("gain", "step"), [(1.3, -20), (1.5, -40)])
+def test_a_contrast_change_with_glare_alone_is_not_a_moved_product_but_a_moved_one_still_is(
+    gain: float, step: int
+) -> None:
+    yy, xx = np.mgrid[0:80, 0:300]
+    glare = 60 * np.exp(-((xx - 40) ** 2 + (yy - 60) ** 2) / (2 * 22.0**2))[..., None]
+
+    def lit(img: np.ndarray) -> np.ndarray:
+        return np.clip((img.astype(np.float32) - 128) * gain + 128 + step + glare, 0, 255).astype(np.uint8)
+
+    before = shelf([True, True, False, True, True, True])
+    assert classify(before, lit(before))[0] == "touch"
+    assert classify(before, lit(shelf([True] * 6)))[0] == "put_back"
+
+
 def test_an_additive_lighting_step_alone_is_not_a_moved_product() -> None:
     # the 231.7 s pair: every level dropped by about 29 on a shelf whose levels span dark to bright
     rng = np.random.default_rng(1)

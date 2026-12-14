@@ -44,6 +44,8 @@ RESCUED_TOUCH_GAP_S = 1.0
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
+LIGHT_GAIN = (0.6, 1.6)  # contrast change a lighting fit may explain
+LIGHT_INLIER = 20.0  # grey levels a pixel may sit from the lighting fit and still be fitted
 STRUCTURE_LEVEL = 20.0  # smeared gradient change a changed pixel needs nearby: brighter alone is not moved
 MAX_WAIT = 30  # frames a reach waits for its zone to clear of people before it is dropped, never guessed
 OCCLUDED_SHARE = 0.02  # share of a zone a person box must cover to count as blocking its view
@@ -139,13 +141,41 @@ def align(g0: np.ndarray, g1: np.ndarray, reach: int = REACH) -> tuple[int, int]
     return min(fine, key=lambda d: _cost(g0, g1, d[0], d[1], reach))
 
 
+def _gain_offset(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
+    """src as a lighting change would show it in dst: gain * src + offset, fitted by least squares over the
+    pixels within LIGHT_INLIER of the fit, so a moved product is not fitted into the lighting."""
+    x, y = src.ravel(), dst.ravel()
+    keep = np.ones(x.shape, bool)
+    gain, offset = 1.0, 0.0
+    for _ in range(4):
+        if keep.sum() < 50:
+            break
+        fit = np.linalg.lstsq(np.stack([x[keep], np.ones(keep.sum(), np.float32)], 1), y[keep], rcond=None)[0]
+        gain, offset = float(np.clip(fit[0], *LIGHT_GAIN)), float(fit[1])
+        keep = np.abs(gain * x + offset - y) < LIGHT_INLIER
+    return np.asarray(gain * src + offset, np.float32)
+
+
+def _changed(g0: np.ndarray, g1: np.ndarray, inside: np.ndarray) -> np.ndarray:
+    """The zone pixels that changed by DIFF_LEVEL where the structure changed too: glare and lighting
+    steps shift brightness smoothly and leave edges alone; a moved product changes both."""
+    import cv2
+
+    rebuilt = np.abs(_edge_energy(g1) - _edge_energy(g0)) > STRUCTURE_LEVEL
+    opened = cv2.morphologyEx(
+        ((np.abs(g1 - g0) > DIFF_LEVEL) & rebuilt).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)
+    )
+    return opened.astype(bool) & inside
+
+
 def classify(
     before: np.ndarray, after: np.ndarray, mask: np.ndarray | None = None, margin: int = 0
 ) -> tuple[Action, float, float]:
     """(type, confidence, changed share) from the zone before and after a reach. Crops carry margin px of
-    context: the after crop is aligned to the before crop over the whole crop and its brightness matched, so
-    a camera nudge or a lighting step is not read as a moved product; only the zone inside the margin is
-    compared."""
+    context: the after crop is aligned to the before crop over the whole crop, and its lighting is matched
+    two ways (a level shift, a gain and offset) keeping whichever leaves fewer pixels changed, so a camera
+    nudge, a lighting step or a contrast change is not read as a moved product; only the zone inside the
+    margin is compared."""
     import cv2
 
     g0 = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
@@ -154,21 +184,12 @@ def classify(
     if dx or dy:
         after = np.roll(np.roll(after, -dy, 0), -dx, 1)
         g1 = np.roll(np.roll(g1, -dy, 0), -dx, 1)
-    g1 += float(np.clip(np.median(g0) - np.median(g1), -60, 60))  # a lighting step shifts every level alike
+    lit = [g1 + float(np.clip(np.median(g0) - np.median(g1), -60, 60)), _gain_offset(g1, g0)]
     if margin:
         inner = (slice(margin, -margin), slice(margin, -margin))
-        before, after, g0, g1 = before[inner], after[inner], g0[inner], g1[inner]
+        before, after, g0, lit = before[inner], after[inner], g0[inner], [g[inner] for g in lit]
     inside = mask if mask is not None else np.ones(g0.shape, bool)
-    # glare and lighting steps shift brightness smoothly and leave edges alone; a moved product changes both
-    rebuilt = np.abs(_edge_energy(g1) - _edge_energy(g0)) > STRUCTURE_LEVEL
-    changed_px = (
-        cv2.morphologyEx(
-            ((np.abs(g1 - g0) > DIFF_LEVEL) & rebuilt).astype(np.uint8),
-            cv2.MORPH_OPEN,
-            np.ones((3, 3), np.uint8),
-        ).astype(bool)
-        & inside
-    )
+    changed_px = min((_changed(g0, g1, inside) for g1 in lit), key=lambda c: int(c.sum()))
     changed = float(changed_px.sum() / max(1, inside.sum()))
     if changed < TOUCH_MAX:
         return "touch", round(1.0 - 0.5 * changed / TOUCH_MAX, 3), changed
