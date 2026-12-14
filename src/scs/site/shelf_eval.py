@@ -375,7 +375,9 @@ def run(
         else:  # "motion" and "motion_hand"
             closed = motion.update(ref, img, tracks)
             busy = motion.busy
-        out += change.update(img, busy, closed, covered_zones(zones, tracks, ref) if path == "pose" else ())
+        out += change.update(
+            img, busy, closed, covered_zones(zones, tracks, ref) if path == "pose" else (), ref.ts
+        )
         spent.append(time.perf_counter() - t0)
     reaches = (
         pose_det.flush() if path == "pose" else motion.flush()

@@ -411,3 +411,17 @@ def test_reaches_flushed_at_the_end_of_the_stream_are_counted_apart_and_not_scor
     assert score([pickup, flushed], truth) == score([pickup], truth)
     linger = evaluate(seed=7, n=60, view="overhead_linger")["motion_hand"]
     assert linger["unclassified_at_end_of_stream"] == 1  # the last reach is still open when the stream ends
+
+
+@pytest.mark.parametrize(("dt", "quiet_frames"), [(0.1, 3), (0.2, 2)])
+def test_a_reach_settles_after_the_same_span_of_seconds_at_any_frame_rate(
+    dt: float, quiet_frames: int
+) -> None:
+    z = ZONES[0]
+    change = ShelfChange("store-x", "cam", ZONES)
+    img, k, out = np.full((360, 640, 3), 228, np.uint8), 0, []
+    for busy, closed in [(set(), [])] * 6 + [({z.id}, []), (set(), [reach_event(z.id)])] + [(set(), [])] * 4:
+        out.append(change.update(img, busy, closed, ts=k * dt))
+        k += 1
+    first = next(i for i, events in enumerate(out) if events) - 7  # frames after the reach closed
+    assert first + 1 == quiet_frames

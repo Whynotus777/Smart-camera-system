@@ -171,6 +171,25 @@ def classify(
     return ("put_back" if delta > 0 else "pickup"), conf, changed
 
 
+class FrameClock:
+    """The stream's real frame gap, so a count written for NOMINAL_DT frames holds as seconds at any rate."""
+
+    def __init__(self) -> None:
+        self.gaps: deque[float] = deque(maxlen=8)
+        self.last: float | None = None
+
+    def tick(self, ts: float | None) -> None:
+        if ts is not None and self.last is not None and ts > self.last:
+            self.gaps.append(ts - self.last)
+        self.last = ts if ts is not None else self.last
+
+    def n(self, frames: int) -> int:
+        dt = float(np.median(self.gaps)) if self.gaps else NOMINAL_DT
+        return max(
+            1, int(round(frames * NOMINAL_DT / dt, 6) + 0.5)
+        )  # rounded first: 1.4999999 must not flip a 1.5
+
+
 @dataclass
 class _Pending:
     event: Event
@@ -192,16 +211,24 @@ class ShelfChange:
     pending: list[_Pending] = field(default_factory=list)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
     running: list[Future[Event]] = field(default_factory=list)
+    clock: FrameClock = field(default_factory=FrameClock)
     dropped: dict[tuple[str, str], int] = field(
         default_factory=dict
     )  # (zone, reason) -> reaches with no event
 
     def update(
-        self, img: np.ndarray, busy: set[str], closed: Sequence[Event], occluded: Collection[str] = ()
+        self,
+        img: np.ndarray,
+        busy: set[str],
+        closed: Sequence[Event],
+        occluded: Collection[str] = (),
+        ts: float | None = None,
     ) -> list[Event]:
         """occluded: zones under a person box right now. They are never sampled as quiet, and a closed reach
         waits (up to MAX_WAIT frames, then is dropped: no event rather than a guess) until its zone clears."""
         by_id = {z.id: z for z in self.zones}
+        self.clock.tick(ts)
+        lead, settle, max_wait = (self.clock.n(n) for n in (LEAD_FRAMES, SETTLE_FRAMES, MAX_WAIT))
         busy = busy | set(occluded)
         for zid in busy:
             if self.quiet.get(zid) and zid not in self.before:
@@ -210,7 +237,10 @@ class ShelfChange:
             if z.id in busy or any(p.event.zone_id == z.id for p in self.pending):
                 self.quiet.pop(z.id, None)  # whatever happens while people are there makes old crops stale
             else:
-                self.quiet.setdefault(z.id, deque(maxlen=LEAD_FRAMES)).append(crop(img, z, MARGIN))
+                held = self.quiet.get(z.id)
+                if held is None or held.maxlen != lead:
+                    held = self.quiet[z.id] = deque(held or (), maxlen=lead)
+                held.append(crop(img, z, MARGIN))
         self.pending += [_Pending(e) for e in closed if e.zone_id in by_id]
         for zid in [
             z for z in self.before if z not in busy and all(p.event.zone_id != z for p in self.pending)
@@ -222,12 +252,12 @@ class ShelfChange:
             zid = p.event.zone_id or ""
             p.quiet = 0 if zid in busy else p.quiet + 1
             p.waited += zid in busy
-            if p.waited > MAX_WAIT:
+            if p.waited > max_wait:
                 self.drop(zid, "never_cleared")
                 if not any(q is not p and q.event.zone_id == zid for q in self.pending):
                     self.before.pop(zid, None)
                 continue
-            if p.quiet < SETTLE_FRAMES:
+            if p.quiet < settle:
                 keep.append(p)
                 continue
             if not any(q is not p and q.event.zone_id == zid for q in keep):
@@ -361,13 +391,7 @@ class MotionInteractionDetector:
         self.owner: dict[int | None, str] = {}  # the zone each track is reaching into
         self.covered: set[str] = set()
         self.reach = {z.id: _Reach() for z in self.zones}
-        self.dts: deque[float] = deque(maxlen=8)  # recent gaps between frames: the stream's real frame rate
-        self.last_ts: float | None = None
-
-    def _n(self, frames: int) -> int:
-        """A count written for NOMINAL_DT frames, as the same span of seconds at the observed frame rate."""
-        dt = float(np.median(self.dts)) if self.dts else NOMINAL_DT
-        return max(1, int(frames * NOMINAL_DT / dt + 0.5))
+        self.clock = FrameClock()
 
     @property
     def busy(self) -> set[str]:
@@ -428,7 +452,7 @@ class MotionInteractionDetector:
             if (
                 area is None
                 or area.sum() >= 3
-                or frame.frame_idx - self.scanned.get(t.track_id, -RESCAN) >= self._n(RESCAN)
+                or frame.frame_idx - self.scanned.get(t.track_id, -RESCAN) >= self.clock.n(RESCAN)
             ):
                 due.append(t)
                 self.scanned[t.track_id] = frame.frame_idx
@@ -466,9 +490,7 @@ class MotionInteractionDetector:
     def update(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> list[Event]:
         import cv2
 
-        if self.last_ts is not None and frame.ts > self.last_ts:
-            self.dts.append(frame.ts - self.last_ts)
-        self.last_ts = frame.ts
+        self.clock.tick(frame.ts)
         if self.hands is not None:
             self._detected_hands(frame, img, tracks)
         else:
@@ -519,18 +541,18 @@ class MotionInteractionDetector:
                 continue
             if r.frames:
                 r.streak_out += 1
-                if r.streak_out >= self._n(self.cfg.exit_frames):
+                if r.streak_out >= self.clock.n(self.cfg.exit_frames):
                     strict = (  # the original rule: enough motion and the hand inside
-                        r.moved >= self._n(self.cfg.enter_frames)
-                        and r.inside >= self._n(self.cfg.enter_frames)
+                        r.moved >= self.clock.n(self.cfg.enter_frames)
+                        and r.inside >= self.clock.n(self.cfg.enter_frames)
                     )
                     still = (  # a hand held in the zone is a touch even where nothing moves
-                        self.hands is not None and r.inside >= self._n(HAND_STILL_MIN)
+                        self.hands is not None and r.inside >= self.clock.n(HAND_STILL_MIN)
                     )
                     relaxed = (  # a detected hand needs less motion, but only an item change may vouch for it
                         self.hands is not None
-                        and r.moved >= self._n(HAND_MOVED_MIN)
-                        and r.inside >= self._n(HAND_INSIDE_MIN)
+                        and r.moved >= self.clock.n(HAND_MOVED_MIN)
+                        and r.inside >= self.clock.n(HAND_INSIDE_MIN)
                     )
                     if strict or still or relaxed:
                         out.append(
@@ -574,8 +596,8 @@ class MotionInteractionDetector:
         out = [
             self._event(z, r)
             for z in self.zones
-            if (r := self.reach[z.id]).moved >= self._n(self.cfg.enter_frames)
-            and r.inside >= self._n(self.cfg.enter_frames)
+            if (r := self.reach[z.id]).moved >= self.clock.n(self.cfg.enter_frames)
+            and r.inside >= self.clock.n(self.cfg.enter_frames)
         ]
         self.reach = {z.id: _Reach() for z in self.zones}
         return out

@@ -124,12 +124,16 @@ class LiveService:
                 posed.append((st, ref, img, tracks))
             elif st.motion is not None:
                 closed = st.motion.update(ref, img, tracks)
-                events += st.change.update(img, st.motion.busy, closed)
+                events += st.change.update(img, st.motion.busy, closed, ts=ref.ts)
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
             closed = st.shelf.update(ref, poses, tracks)
             events += st.change.update(
-                img, {zid for (_, zid) in st.shelf.visits}, closed, covered_zones(st.cam.zones, tracks, ref)
+                img,
+                {zid for (_, zid) in st.shelf.visits},
+                closed,
+                covered_zones(st.cam.zones, tracks, ref),
+                ref.ts,
             )
         self.commit(events)
         return events
