@@ -544,3 +544,35 @@ def test_a_back_to_back_reach_that_moved_no_item_is_not_reported_as_a_touch(dt: 
         (ONE_GONE, 1, 0, 4), (ONE_GONE, 0, 1, 1), (ONE_GONE, 0, 0, 4),
     ]  # fmt: skip
     assert _back_to_back(steps, dt) == (["pickup"], {("s1", "weak_touch"): 1})
+
+
+def _rescued_touch(gap_s: float, dt: float) -> tuple[list[str], dict]:
+    """A pickup on s1, then a later no-change reach whose before-view is the kept quiet crop;
+    gap_s is how long after the pickup's reach ended the later reach began."""
+    z = ZONES[0].id
+    change, actions, k = ShelfChange("store-x", "cam", ZONES), [], 0
+
+    def reach(ts: float, t_end: float) -> Event:
+        return reach_event(z).model_copy(update={"ts": ts, "data": {"t_end": t_end}})
+
+    steps = [
+        (FULL, 0, None, 8), (FULL, 1, None, 4), (ONE_GONE, 0, reach(1.0, 2.0), 1), (ONE_GONE, 0, None, 1),
+        (ONE_GONE, 1, None, 4), (ONE_GONE, 0, reach(2.0 + gap_s, 3.0 + gap_s), 1), (ONE_GONE, 0, None, 4),
+    ]  # fmt: skip
+    for products, busy, closed, n in steps:
+        for _ in range(n):
+            busy_set = {z} if busy else set()
+            out = change.update(_shelf_frame(products), busy_set, [closed] if closed else [], ts=k * dt)
+            actions += [e.data["action"] for e in out]
+            closed, k = None, k + 1
+    return actions, change.dropped
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2])
+def test_a_rescued_reach_after_a_separate_visit_that_moved_no_item_is_a_touch(dt: float) -> None:
+    assert _rescued_touch(1.8, dt) == (["pickup", "touch"], {})
+
+
+@pytest.mark.parametrize("dt", [0.1, 0.2])
+def test_a_rescued_reach_right_after_the_previous_one_that_moved_no_item_is_not_a_touch(dt: float) -> None:
+    assert _rescued_touch(0.4, dt) == (["pickup"], {("s1", "weak_touch"): 1})

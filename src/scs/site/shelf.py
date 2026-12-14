@@ -34,6 +34,8 @@ NEAR = 32  # px around a track's last hand that is searched instead of its whole
 FULL_EVERY = 3  # every this many hand scans searches the whole person box
 DIFF_LEVEL = 30  # grey levels a pixel must change by to count as changed (after a 5 px blur)
 TOUCH_MAX = 0.010  # changed share of the zone below which nothing was moved
+# a rescued reach may be a touch only if it began this long after the previous one ended
+RESCUED_TOUCH_GAP_S = 1.0
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
@@ -210,6 +212,7 @@ class ShelfChange:
     quiet: dict[str, deque[np.ndarray]] = field(default_factory=dict)
     before: dict[str, np.ndarray] = field(default_factory=dict)
     late: set[str] = field(default_factory=set)  # zones whose before-view came from the kept last quiet crop
+    ended: dict[str, float] = field(default_factory=dict)  # t_end of the last reach closed on each zone
     # last quiet crop per zone, kept after its queue is cleared
     seen: dict[str, np.ndarray] = field(default_factory=dict)
     pending: list[_Pending] = field(default_factory=list)
@@ -250,12 +253,14 @@ class ShelfChange:
                 held.append(crop(img, z, MARGIN))
                 self.seen[z.id] = held[-1]
         for e in closed:
-            if e.zone_id in by_id:
-                earlier = any(p.event.zone_id == e.zone_id for p in self.pending)
-                view = self.seen.get(e.zone_id) if earlier else self.before.get(e.zone_id)
-                if earlier or e.zone_id in self.late:
-                    e = e.model_copy(update={"data": {**e.data, "needs_change": True}})
-                    self.late.discard(e.zone_id)
+            if (zone := e.zone_id) is not None and zone in by_id:
+                earlier = any(p.event.zone_id == zone for p in self.pending)
+                view = self.seen.get(zone) if earlier else self.before.get(zone)
+                if earlier or zone in self.late:
+                    gap = e.ts - self.ended.get(zone, -1e9)
+                    e = e.model_copy(update={"data": {**e.data, "needs_change": True, "rescued_gap_s": gap}})
+                    self.late.discard(zone)
+                self.ended[zone] = float(e.data.get("t_end", e.ts))
                 # a reach begun while an earlier one on its zone settled takes the quiet crop between them
                 self.pending.append(_Pending(e, before=view))
         for zid in [
@@ -301,7 +306,8 @@ class ShelfChange:
         self, e: Event, z: StoreZone, before: np.ndarray, after: np.ndarray, mask: np.ndarray
     ) -> Event | None:
         action, conf, changed = classify(before, after, mask, MARGIN)
-        if e.data.get("needs_change") and action == "touch":  # a weak reach with no item change is no event
+        apart = e.data.get("rescued_gap_s", 0.0) >= RESCUED_TOUCH_GAP_S  # a separate visit, not a split tail
+        if e.data.get("needs_change") and action == "touch" and not ("rescued_gap_s" in e.data and apart):
             self.drop(z.id, "weak_touch")
             return None
         if e.data.get("touch_only") and action != "touch":  # a hand with no motion moved no item
