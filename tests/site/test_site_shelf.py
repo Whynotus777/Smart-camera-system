@@ -11,13 +11,13 @@ import numpy as np
 import pytest
 from test_site_live import FakeDetector
 
-from scs.contracts import Event, EventType, FrameRef
-from scs.site.config import Hours, StoreConfig, StoreZone, check
+from scs.contracts import Detection, Event, EventType, FrameRef, Track
+from scs.site.config import Hours, Interaction, StoreConfig, StoreZone, check
 from scs.site.eventlog import EventLog
 from scs.site.hands import WIN, features
 from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
-from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, ShelfChange, align, classify
+from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, MotionInteractionDetector, ShelfChange, align, classify
 from scs.site.shelf_eval import ZONES, episodes, evaluate, hand_detector, sprite
 
 # Measured on seed 7 (60 reaches per view, 640x360) and set just under it. The overhead box + motion path
@@ -319,3 +319,34 @@ def test_hand_features_are_bit_identical_whether_converted_per_patch_or_once_per
     )
     assert np.array_equal(features(patches), np.asarray(ref, np.float32))
     assert np.array_equal(once, np.asarray(ref, np.float32))
+
+
+class StubHands:
+    """A hand detector that sees one hand at a fixed pixel while its person box is searched."""
+
+    def __init__(self, at: tuple[int, int] | None) -> None:
+        self.at = at
+
+    def detect(self, batch, regions=None):  # noqa: ANN001, ANN201
+        return [
+            [Detection(frame=ref, bbox=(*self.at, self.at[0] + 32, self.at[1] + 32), score=0.9, cls="hand")]
+            if self.at and regions and regions[k]
+            else []
+            for k, (ref, _) in enumerate(batch)
+        ]
+
+
+@pytest.mark.parametrize(("hand_at", "events"), [((180, 70), 1), (None, 0)])
+def test_a_short_put_back_with_a_detected_hand_emits_an_event_without_a_second_motion_frame(
+    hand_at: tuple[int, int] | None, events: int
+) -> None:
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=StubHands(hand_at))  # type: ignore[arg-type]
+    img, found = np.full((360, 640, 3), 228, np.uint8), []
+    for k in range(10):
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        here = 2 <= k <= 5  # the shopper's box covers the shelf for four frames
+        if k == 3:  # the product the hand puts back: the only frame with motion in the zone
+            img[60:100, 100:160] = 40
+        tracks = [Track(frame=ref, track_id=1, bbox=(150, 60, 350, 200), score=0.9)] if here else []
+        found += det.update(ref, img.copy(), tracks)
+    assert len(found) == events and all(e.zone_id == "s1" for e in found)
