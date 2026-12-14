@@ -363,3 +363,17 @@ def test_a_hand_held_in_the_zone_is_a_reach_with_no_motion_but_a_brief_pass_is_n
         tracks = [Track(frame=ref, track_id=1, bbox=(150, 60, 350, 200), score=0.9)]
         found += det.update(ref, img.copy(), tracks if 2 <= k < 2 + frames_held else [])
     assert len(found) == events and all(e.zone_id == "s1" for e in found)
+
+
+@pytest.mark.parametrize(("hand_at", "events"), [((33, 70), 1), ((29, 70), 0)])
+def test_a_hand_just_outside_the_zone_edge_counts_as_inside_but_a_hand_further_out_does_not(
+    hand_at: tuple[int, int], events: int
+) -> None:
+    # s1 starts at x = 51 px; the hand centre is at hand_at + 16, so 2 px and 6 px left of the edge
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=StubHands(hand_at))  # type: ignore[arg-type]
+    img, found = np.full((360, 640, 3), 228, np.uint8), []
+    for k in range(14):
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        tracks = [Track(frame=ref, track_id=1, bbox=(20, 60, 350, 200), score=0.9)] if 2 <= k < 8 else []
+        found += det.update(ref, img.copy(), tracks)
+    assert len(found) == events and all(e.zone_id == "s1" for e in found)

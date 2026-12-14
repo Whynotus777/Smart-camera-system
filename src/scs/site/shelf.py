@@ -26,6 +26,7 @@ Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
 HAND_MOVED_MIN = 1  # frames of motion in the zone a detected-hand reach needs
 HAND_STILL_MIN = 5  # frames a detected hand held in the zone makes a touch with no motion at all
+HAND_EDGE_PX = 3.0  # pixels outside the zone edge that still count as the hand inside it
 HAND_INSIDE_MIN = 2  # frames the detected hand must stay inside the zone
 RESCAN = 10  # frames after which a still person box is scanned for hands anyway
 NEAR = 32  # px around a track's last hand that is searched instead of its whole box
@@ -500,7 +501,10 @@ class MotionInteractionDetector:
                 if motion >= self.motion_min:
                     r.moved, r.motion_sum = r.moved + 1, r.motion_sum + motion
                 hand = self.hand.get(near[0].track_id)
-                r.inside += int(hand is not None and _gap(hand, rects[z.id]) == 0)
+                x0, y0, x1, y1 = rects[z.id]
+                ex, ey = HAND_EDGE_PX / frame.width, HAND_EDGE_PX / frame.height
+                near_in = hand is not None and x0 - ex <= hand[0] <= x1 + ex and y0 - ey <= hand[1] <= y1 + ey
+                r.inside += int(near_in)
                 continue
             if r.frames:
                 r.streak_out += 1
