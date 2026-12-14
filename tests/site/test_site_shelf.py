@@ -172,9 +172,10 @@ def test_classification_runs_off_the_loop_and_drains_on_flush() -> None:
         for _ in range(6):
             change.update(img, set(), [])
         change.update(img, {z.id}, [])
-        for _ in range(4):
-            change.update(img, set(), [reach] if _ == 0 else [])
-        (out,) = change.flush()
+        events = []  # the pool may finish before flush, in which case update hands the event out instead
+        for i in range(4):
+            events += change.update(img, set(), [reach] if i == 0 else [])
+        (out,) = events + change.flush()
     assert out.data["action"] == "touch" and out.data["shelf_event"]["track_id"] == 7
 
 
