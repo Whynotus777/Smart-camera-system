@@ -496,6 +496,19 @@ def _jump_trial(frames_present: int = 11) -> tuple[list[int | None], list[Event]
     return xs, found, det
 
 
+@pytest.mark.parametrize(
+    ("wrist", "hand_x"), [({1: (336 / 640, 70 / 360)}, 336), (None, 516)]
+)  # the stub draws its hand 16 px right of the path point
+def test_a_pose_wrist_is_the_hand_where_given_and_the_hand_detector_is_the_fallback(wrist, hand_x) -> None:
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands([(500, 70)] * 20))  # type: ignore[arg-type]
+    for k in range(10):
+        img = np.full((360, 640, 3), 228, np.uint8)
+        img[100:140, 60 + 3 * k : 100 + 3 * k] = 40
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        det.update(ref, img, [Track(frame=ref, track_id=1, bbox=(20, 60, 560, 200), score=0.9)], wrist)
+    assert round(det.hand[1][0] * 640) == hand_x
+
+
 def test_a_long_stretch_of_motion_in_a_zone_is_a_reach_though_the_hand_was_never_seen_inside() -> None:
     det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands([(500, 70)] * 40))  # type: ignore[arg-type]
     found: list[Event] = []
@@ -725,6 +738,22 @@ def test_a_second_reach_under_a_lingering_shopper_is_judged_on_its_own_change_no
         )
         actions += [e.data["action"] for e in out]
     assert actions == ["put_back", "pickup"]
+
+
+def test_the_tail_of_a_split_reach_with_a_person_in_view_between_them_is_not_a_second_item_change() -> None:
+    z, change, actions = ZONES[0].id, ShelfChange("store-x", "cam", ZONES), []
+    first = reach_event(z).model_copy(update={"source": MOTION_SOURCE})
+    tail = first.model_copy(update={"event_id": "e2", "ts": first.ts + 0.2})
+    x0, y0, _, _ = zone_rect(ZONES[0], 640, 360)
+    person = _shelf_frame(FULL)  # a body at the zone's side: edges in the context ring, none on the shelf
+    person[y0 + 10 : y0 + 90, x0 - 14 : x0 - 2] = (np.arange(12) % 2 * 255).astype(np.uint8)[None, :, None]
+    frames = [(_shelf_frame(ONE_GONE), False, None)] * 8 + [(_shelf_frame(ONE_GONE), True, None)] * 3
+    frames += [(person, True, first), (person, True, None), (_shelf_frame(FULL), True, tail)]
+    frames += [(_shelf_frame(FULL), False, None)] * 8
+    for k, (img, busy, closed) in enumerate(frames):
+        out = change.update(img, {z} if busy else set(), [closed] if closed else [], ts=k * 0.1)
+        actions += [e.data["action"] for e in out]
+    assert actions == ["put_back"]
 
 
 def test_a_pose_reach_closed_under_a_lingering_shopper_still_waits_for_the_zone_to_clear() -> None:

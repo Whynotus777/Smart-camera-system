@@ -6,7 +6,7 @@ hand. Events carry the versioned scs.site.shelf_event schema."""
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from typing import Literal
@@ -51,6 +51,7 @@ TOUCH_MAX = 0.010  # changed share of the zone below which nothing was moved
 # a rescued reach may be a touch only if it began this long after the previous one ended
 RESCUED_TOUCH_GAP_S = 1.0
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
+SPLIT_GAP_S = 0.5  # s after a reach closes in which the same person's next is its tail
 INTRUSION_MAX = 0.01  # share of the context ring that may change before a crop counts as holding a person
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
@@ -343,13 +344,20 @@ class ShelfChange:
                     ),
                     None,
                 )
-                if (
+                chained = (
                     first is not None
                     and first.before is not None
                     and first.closed is not None
                     and intrusion(first.before, first.closed, MARGIN) < INTRUSION_MAX
-                ):  # chain when that reach left no person in view: this one starts where it ended
+                )
+                if chained and first is not None:  # that reach left no person in view: this one starts there
                     first.after = view = first.closed
+                elif (
+                    first is not None
+                    and e.track_id == first.event.track_id
+                    and e.ts - float(first.event.data.get("t_end", first.event.ts)) <= SPLIT_GAP_S
+                ):  # the tail of one person's split reach, with no clean view between: a touch at most
+                    e = e.model_copy(update={"data": {**e.data, "touch_only": True}})
                 if earlier or zone in self.late:
                     gap = e.ts - self.ended.get(zone, -1e9)
                     e = e.model_copy(update={"data": {**e.data, "needs_change": True, "rescued_gap_s": gap}})
@@ -676,7 +684,15 @@ class MotionInteractionDetector:
                 continue
             self.hand[t.track_id] = at
 
-    def update(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> list[Event]:
+    def update(
+        self,
+        frame: FrameRef,
+        img: np.ndarray,
+        tracks: Sequence[Track],
+        wrists: Mapping[int, tuple[float, float]] | None = None,
+    ) -> list[Event]:
+        """wrists: a pose model's wrist per track id, as (x, y) fractions of the frame. Where one is given it
+        is the hand; the hand detector (or the motion proxy) stays the fallback for everyone else."""
         import cv2
 
         self.clock.tick(frame.ts)
@@ -684,6 +700,8 @@ class MotionInteractionDetector:
             self._detected_hands(frame, img, tracks)
         else:
             self._hands(frame, img, tracks)
+        for track_id, wrist in (wrists or {}).items():
+            self.hand[track_id] = wrist
         rects = {z.id: _rect(z) for z in self.zones}
         owner: dict[int | None, str] = {}  # each track reaches into exactly one overlapping zone
         covered: set[str] = set()
