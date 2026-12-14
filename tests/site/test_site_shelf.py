@@ -425,3 +425,61 @@ def test_a_reach_settles_after_the_same_span_of_seconds_at_any_frame_rate(
         k += 1
     first = next(i for i, events in enumerate(out) if events) - 7  # frames after the reach closed
     assert first + 1 == quiet_frames
+
+
+class MovingHands(StubHands):
+    """A stub hand detector whose hand sits at the pixel for the current frame."""
+
+    def __init__(self, path: list[tuple[int, int]]) -> None:
+        super().__init__(None)
+        self.path, self.k = path, -1
+
+    def detect(self, batch, regions=None):  # noqa: ANN001, ANN201
+        self.k += 1
+        self.at = self.path[min(self.k, len(self.path) - 1)]
+        return super().detect(batch, regions)
+
+
+def _jump_trial(frames_present: int = 11) -> tuple[list[int | None], list[Event], MotionInteractionDetector]:
+    """A shopper over s1 whose detected hand sits inside (centre x 336) and then just outside it (376);
+    returns the hand's x in px after each frame, the reach events and the detector."""
+    path = [(320, 70)] * 4 + [(360, 70)] * 16
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands(path))  # type: ignore[arg-type]
+    xs: list[int | None] = []
+    found: list[Event] = []
+    for k in range(20):
+        img = np.full((360, 640, 3), 228, np.uint8)
+        img[100:140, 60 + 3 * k : 100 + 3 * k] = 40  # motion in the person box, so every frame is scanned
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        here = 2 <= k < 2 + frames_present
+        tracks = [Track(frame=ref, track_id=1, bbox=(20, 60, 560, 200), score=0.9)] if here else []
+        found += det.update(ref, img, tracks)
+        xs.append(None if det.hand.get(1) is None else round(det.hand[1][0] * 640))
+    return xs, found, det
+
+
+def test_a_hand_jumping_out_of_the_zone_mid_reach_keeps_its_previous_position() -> None:
+    xs, _, det = _jump_trial()
+    assert set(xs[2:13]) == {336}
+    assert det.reach["s1"].inside == 0  # the reach has closed and been reset
+
+
+def test_a_reach_whose_hand_jumped_out_still_closes_once_the_shopper_leaves() -> None:
+    _, found, det = _jump_trial()
+    assert len(found) == 1 and found[0].zone_id == "s1"
+    assert not det.reach["s1"].frames
+
+
+def test_a_hand_that_really_leaves_the_zone_and_the_shopper_who_follows_close_the_reach_once() -> None:
+    # the shopper's box leaves s1 as well, so the reach ends; it must not be held open by the kept position
+    path = [(320, 70)] * 4 + [(360, 70)] * 16
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=MovingHands(path))  # type: ignore[arg-type]
+    found: list[Event] = []
+    for k in range(20):
+        img = np.full((360, 640, 3), 228, np.uint8)
+        img[100:140, 60 + 3 * k : 100 + 3 * k] = 40
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        box = (20, 60, 560, 200) if k < 6 else (380, 60, 620, 200)  # the shopper moves off the shelf
+        tracks = [Track(frame=ref, track_id=1, bbox=box, score=0.9)] if 2 <= k < 16 else []
+        found += det.update(ref, img, tracks)
+    assert len(found) <= 1 and not det.reach["s1"].frames

@@ -485,7 +485,15 @@ class MotionInteractionDetector:
                     self.scanned[t.track_id] = -RESCAN
                 continue
             b = max(mine, key=lambda d: d.score).bbox
-            self.hand[t.track_id] = ((b[0] + b[2]) / 2 / frame.width, (b[1] + b[3]) / 2 / frame.height)
+            at = ((b[0] + b[2]) / 2 / frame.width, (b[1] + b[3]) / 2 / frame.height)
+            last = self.hand.get(t.track_id)
+            if (  # mid-reach, a detection that leaves the zone the last hand was in is a misdetection
+                last is not None
+                and any(r.frames for r in self.reach.values())
+                and any(_gap(last, _rect(z)) == 0 < _gap(at, _rect(z)) for z in self.zones)
+            ):
+                continue
+            self.hand[t.track_id] = at
 
     def update(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> list[Event]:
         import cv2
