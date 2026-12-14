@@ -146,7 +146,7 @@ def classify(
     if dx or dy:
         after = np.roll(np.roll(after, -dy, 0), -dx, 1)
         g1 = np.roll(np.roll(g1, -dy, 0), -dx, 1)
-    g1 *= float(np.clip(np.median(g0) / max(1.0, float(np.median(g1))), 0.7, 1.4))  # a lighting step
+    g1 += float(np.clip(np.median(g0) - np.median(g1), -60, 60))  # a lighting step shifts every level alike
     if margin:
         inner = (slice(margin, -margin), slice(margin, -margin))
         before, after, g0, g1 = before[inner], after[inner], g0[inner], g1[inner]

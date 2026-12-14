@@ -225,6 +225,17 @@ def test_glare_and_a_lighting_step_alone_are_not_a_moved_product() -> None:
     assert classify(before, lit)[0] == "touch"
 
 
+def test_an_additive_lighting_step_alone_is_not_a_moved_product() -> None:
+    # the 231.7 s pair: every level dropped by about 29 on a shelf whose levels span dark to bright
+    rng = np.random.default_rng(1)
+    before = np.full((80, 300, 3), 100, np.uint8)
+    before[72:] = (90, 70, 50)
+    for i in range(6):
+        before[8:66, 6 + 48 * i : 46 + 48 * i] = sprite(rng, 40, 58)
+    darker = np.clip(before.astype(np.int16) - 29, 0, 255).astype(np.uint8)
+    assert classify(before, darker)[0] == "touch"
+
+
 def test_a_reach_waits_for_the_zone_to_clear_of_people_and_is_dropped_if_it_never_does() -> None:
     z = ZONES[0]
     img = np.full((360, 640, 3), 228, np.uint8)
