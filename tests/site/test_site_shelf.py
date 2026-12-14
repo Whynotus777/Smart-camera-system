@@ -14,6 +14,7 @@ from test_site_live import FakeDetector
 from scs.contracts import Event, EventType, FrameRef
 from scs.site.config import Hours, StoreConfig, StoreZone, check
 from scs.site.eventlog import EventLog
+from scs.site.hands import WIN, features
 from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
 from scs.site.shelf import MAX_WAIT, SHELF_SCHEMA, ShelfChange, align, classify
@@ -142,7 +143,7 @@ def test_synthetic_eval_meets_its_precision_and_recall_gates(report: dict, path:
             f"({got['n_pred']} predicted, {got['n_truth']} true) {report[path]['ms_per_frame']} ms/frame"
         )
         assert got["precision"] >= p_min and got["recall"] >= r_min, (view, path, action, got)
-    assert report[path]["ms_per_frame"] < (30 if path == "motion_hand" else 20)
+    assert report[path]["ms_per_frame"] < 20
 
 
 def test_alignment_finds_a_large_nudge_coarse_to_fine() -> None:
@@ -291,3 +292,30 @@ def test_the_hand_detector_finds_the_drawn_hand_in_an_unseen_overhead_scene() ->
             b = max(hands, key=lambda d: d.score).bbox
             close += np.hypot((b[0] + b[2]) / 2 - kps[9][0], (b[1] + b[3]) / 2 - kps[9][1]) < 16
     assert total and close / total >= 0.7
+
+
+def test_hand_features_are_bit_identical_whether_converted_per_patch_or_once_per_crop() -> None:
+    crop = np.random.default_rng(3).integers(0, 255, (96, 128, 3), dtype=np.uint8)
+    spots = [(0, 0), (8, 8), (40, 24), (96, 64)]
+    patches = np.asarray([crop[y : y + WIN, x : x + WIN] for x, y in spots])
+    hog = cv2.HOGDescriptor((WIN, WIN), (16, 16), (8, 8), (8, 8), 9)
+    ref = []  # the original per-patch implementation
+    for p in patches:
+        hsv = cv2.cvtColor(p, cv2.COLOR_BGR2HSV)
+        thumb = cv2.resize(hsv[:, :, :2], (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        ref.append(
+            np.concatenate(
+                [
+                    np.asarray(hog.compute(cv2.cvtColor(p, cv2.COLOR_BGR2GRAY)), np.float32).ravel(),
+                    thumb.ravel(),
+                ]
+            )
+        )
+    hsv_crop, gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    once = features(
+        patches,
+        np.asarray([hsv_crop[y : y + WIN, x : x + WIN] for x, y in spots]),
+        np.asarray([gray_crop[y : y + WIN, x : x + WIN] for x, y in spots]),
+    )
+    assert np.array_equal(features(patches), np.asarray(ref, np.float32))
+    assert np.array_equal(once, np.asarray(ref, np.float32))

@@ -17,6 +17,8 @@ WIN = 32  # px window, about one hand plus wrist in a 640x360 overhead frame
 STRIDE = 8  # coarse scan step; promising windows are re-scored at half the step around them
 REFINE = 4
 KEEP = 6  # coarse hits refined per class
+KEEP_RATE = 0.995  # share of RBF hits (scoring above -MARGIN) the linear stage must pass
+SLACK = 0.1  # extra linear-score room below that, for windows unlike the training set
 MARGIN = 0.5  # a coarse score this far below the decision boundary still earns a refinement
 ITERS = 50000  # solver iterations: enough to converge, so the model does not depend on float rounding
 C = 10.0  # SVM misclassification cost
@@ -25,17 +27,27 @@ PAD = 16  # px of a person box searched around it, so a hand just outside the bo
 TRAIN_SEEDS = tuple(range(100, 124))  # never the eval seed (7)
 
 
-def features(patches: np.ndarray) -> np.ndarray:
-    """HOG of the grey patch plus a 4x4 HSV thumbnail (hue and saturation): shape and a weak colour cue."""
+HOG = None  # built on first use: constructing the descriptor per call is wasted work
+
+
+def features(
+    patches: np.ndarray, hsv: np.ndarray | None = None, gray: np.ndarray | None = None
+) -> np.ndarray:
+    """HOG of the grey patch plus a 4x4 HSV thumbnail (hue and saturation): shape and a weak colour cue.
+    hsv and gray, when given, are the patch's already converted pixels (the scan converts its crop once)."""
     import cv2
 
-    hog = cv2.HOGDescriptor((WIN, WIN), (16, 16), (8, 8), (8, 8), 9)
+    global HOG
+    if HOG is None:
+        HOG = cv2.HOGDescriptor((WIN, WIN), (16, 16), (8, 8), (8, 8), 9)
     out = []
-    for p in patches:
-        hsv = cv2.cvtColor(p, cv2.COLOR_BGR2HSV)
-        thumb = cv2.resize(hsv[:, :, :2], (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-        shape = np.asarray(hog.compute(cv2.cvtColor(p, cv2.COLOR_BGR2GRAY)), np.float32).ravel()
-        out.append(np.concatenate([shape, thumb.ravel()]))
+    for i, p in enumerate(patches):
+        colour = hsv[i] if hsv is not None else cv2.cvtColor(p, cv2.COLOR_BGR2HSV)
+        thumb = cv2.resize(colour[:, :, :2], (4, 4), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+        shape = np.asarray(
+            HOG.compute(gray[i] if gray is not None else cv2.cvtColor(p, cv2.COLOR_BGR2GRAY)), np.float32
+        )
+        out.append(np.concatenate([shape.ravel(), thumb.ravel()]))
     return np.asarray(out, np.float32)
 
 
@@ -97,6 +109,8 @@ class HandDetector:
     boxes per frame, e.g. person boxes) limit the search; without them the whole frame is scanned."""
 
     svms: dict[int, object] = field(default_factory=dict)
+    lines: dict[int, object] = field(default_factory=dict)  # cheap linear first stage per class
+    floors: dict[int, float] = field(default_factory=dict)  # linear score a window needs to reach the RBF
     last_ms: float = 0.0
 
     @classmethod
@@ -114,7 +128,25 @@ class HandDetector:
             svm.setTermCriteria((cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, ITERS, 1e-3))
             svm.train(x, cv2.ml.ROW_SAMPLE, np.where(y == label, 1, -1).astype(np.int32))
             out.svms[label] = svm
+            line = cv2.ml.SVM_create()  # type: ignore[attr-defined]
+            line.setType(cv2.ml.SVM_C_SVC)
+            line.setKernel(cv2.ml.SVM_LINEAR)
+            line.setC(1.0)
+            line.setTermCriteria((cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, ITERS, 1e-3))
+            line.train(x, cv2.ml.ROW_SAMPLE, np.where(y == label, 1, -1).astype(np.int32))
+            out.lines[label] = line
+            rbf, lin = out.raw(svm, x), out.raw(line, x)
+            out.floors[label] = (
+                float(np.quantile(lin[rbf > -MARGIN], 1 - KEEP_RATE)) - SLACK
+            )  # RBF hits that pass
         return out
+
+    @staticmethod
+    def raw(svm: object, feats: np.ndarray) -> np.ndarray:
+        """Score of an OpenCV SVM on feature rows: positive is the target side."""
+        import cv2
+
+        return -svm.predict(feats, flags=cv2.ml.STAT_MODEL_RAW_OUTPUT)[1].ravel()  # type: ignore[attr-defined]
 
     def detect(
         self,
@@ -144,10 +176,20 @@ class HandDetector:
         names = {1: "hand", 2: "forearm"}
 
         def scores(spots: list[tuple[int, int]]) -> dict[int, np.ndarray]:
-            feats = features(np.asarray([crop[y : y + WIN, x : x + WIN] for x, y in spots]))
-            flag = cv2.ml.STAT_MODEL_RAW_OUTPUT  # type: ignore[attr-defined]
-            # a negative raw output is the +1 (target) side
-            return {k: -self.svms[k].predict(feats, flags=flag)[1].ravel() for k in names}  # type: ignore[attr-defined]
+            hsv, gray = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)  # type: ignore[attr-defined]
+            feats = features(  # patches unused when hsv and gray are given
+                np.empty(len(spots), np.uint8),
+                np.asarray([hsv[y : y + WIN, x : x + WIN] for x, y in spots]),
+                np.asarray([gray[y : y + WIN, x : x + WIN] for x, y in spots]),
+            )
+            out = {}
+            for k in names:  # the RBF scores only windows the linear stage lets through
+                score = np.full(len(spots), -1e9)
+                live = np.nonzero(self.raw(self.lines[k], feats) > self.floors[k])[0]
+                if len(live):
+                    score[live] = self.raw(self.svms[k], feats[live])
+                out[k] = score
+            return out
 
         coarse = [(x, y) for y in range(0, h - WIN + 1, STRIDE) for x in range(0, w - WIN + 1, STRIDE)]
         first = scores(coarse)
