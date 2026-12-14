@@ -712,6 +712,21 @@ def test_a_reach_split_off_a_lingering_shopper_starts_from_what_the_first_one_le
     assert actions == ["pickup", "put_back"]
 
 
+def test_a_second_reach_under_a_lingering_shopper_is_judged_on_its_own_change_not_the_pair() -> None:
+    z, change, actions = ZONES[0].id, ShelfChange("store-x", "cam", ZONES), []
+    first = reach_event(z).model_copy(update={"source": MOTION_SOURCE})
+    second = first.model_copy(update={"event_id": "e2", "ts": 1.6})
+    swapped = [True, False] + [True] * 4  # a put_back fills slot 0, then a pickup empties slot 1
+    frames = [(ONE_GONE, False, None)] * 8 + [(ONE_GONE, True, None)] * 3 + [(FULL, True, first)]
+    frames += [(FULL, True, None)] * 3 + [(swapped, True, second)] + [(swapped, False, None)] * 8
+    for k, (products, busy, closed) in enumerate(frames):
+        out = change.update(
+            _shelf_frame(products), {z} if busy else set(), [closed] if closed else [], ts=k * 0.1
+        )
+        actions += [e.data["action"] for e in out]
+    assert actions == ["put_back", "pickup"]
+
+
 def test_a_pose_reach_closed_under_a_lingering_shopper_still_waits_for_the_zone_to_clear() -> None:
     z, change, actions = ZONES[0].id, ShelfChange("store-x", "cam", ZONES), []
     first = reach_event(z)  # source "t": not the motion detector's

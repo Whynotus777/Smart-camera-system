@@ -33,6 +33,8 @@ HAND_STILL_MIN = (
 # 0.3 s, so a held hand is a touch once it has stayed one frame longer than that.
 HAND_MOVED_LONG = 8  # frames of motion in the zone that make a reach whose hand was never seen inside it
 HAND_HELD_MIN = 4  # frames (0.4 s at NOMINAL_DT) a held hand in the zone makes a touch with no motion at all
+HANDOVER_MIN = 3  # frames another person must lead a zone before its reach is split between them
+ARM_OUT = 1.5  # times its resting width a person box must grow for an arm to be reaching out of the body
 HAND_SCORE_SLACK = 0.15  # score a hand may trail an off-shelf best one by and still win for being at a shelf
 SAME_PERSON_OVERLAP = 0.2  # least IoU between a track's consecutive boxes for them to be one person
 MOVED_FRAC = 0.1  # share of its height a person box edge must shift to count as a person who moved
@@ -49,6 +51,7 @@ TOUCH_MAX = 0.010  # changed share of the zone below which nothing was moved
 # a rescued reach may be a touch only if it began this long after the previous one ended
 RESCUED_TOUCH_GAP_S = 1.0
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
+INTRUSION_MAX = 0.01  # share of the context ring that may change before a crop counts as holding a person
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
 LIGHT_GAIN = (0.6, 1.6)  # contrast change a lighting fit may explain
@@ -190,6 +193,20 @@ def _changed(g0: np.ndarray, g1: np.ndarray, inside: np.ndarray) -> np.ndarray:
     return opened.astype(bool) & inside
 
 
+def intrusion(before: np.ndarray, after: np.ndarray, margin: int) -> float:
+    """Share of the context ring (the margin around the zone, where no product sits) that changed: a body or
+    its shadow in the crop shows there, a moved product never does."""
+    import cv2
+
+    g0, g1 = (
+        cv2.GaussianBlur(cv2.cvtColor(v, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
+        for v in (before, after)
+    )
+    ring = np.ones(g0.shape, bool)
+    ring[margin:-margin, margin:-margin] = False
+    return float(_changed(g0, g1, ring).sum() / ring.sum())
+
+
 def classify(
     before: np.ndarray, after: np.ndarray, mask: np.ndarray | None = None, margin: int = 0
 ) -> tuple[Action, float, float]:
@@ -256,6 +273,9 @@ class _Pending:
     after: np.ndarray | None = (
         None  # the view at the moment a reach was split off: it need not wait for the zone
     )
+    closed: np.ndarray | None = (
+        None  # the zone as this reach closed, the chain link to a reach that follows it
+    )
 
 
 @dataclass
@@ -314,6 +334,22 @@ class ShelfChange:
             if (zone := e.zone_id) is not None and zone in by_id:
                 earlier = any(p.event.zone_id == zone for p in self.pending)
                 view = self.seen.get(zone) if earlier else self.before.get(zone)
+                at_close = crop(img, by_id[zone], MARGIN) if e.source == MOTION_SOURCE else None
+                first = next(
+                    (
+                        p
+                        for p in reversed(self.pending)
+                        if p.event.zone_id == zone and p.closed is not None and p.after is None
+                    ),
+                    None,
+                )
+                if (
+                    first is not None
+                    and first.before is not None
+                    and first.closed is not None
+                    and intrusion(first.before, first.closed, MARGIN) < INTRUSION_MAX
+                ):  # chain when that reach left no person in view: this one starts where it ended
+                    first.after = view = first.closed
                 if earlier or zone in self.late:
                     gap = e.ts - self.ended.get(zone, -1e9)
                     e = e.model_copy(update={"data": {**e.data, "needs_change": True, "rescued_gap_s": gap}})
@@ -322,7 +358,7 @@ class ShelfChange:
                 # a reach begun while an earlier one on its zone settled takes the quiet crop between them
                 stays = zone in occluded and e.source == MOTION_SOURCE  # closed under a person who stays:
                 now = crop(img, by_id[zone], MARGIN) if stays else None  # its after-view is now
-                self.pending.append(_Pending(e, before=view, after=now))
+                self.pending.append(_Pending(e, before=view, after=now, closed=at_close))
                 if now is not None:
                     self.before[zone] = now  # the next reach from this visit starts from what this one left
         for zid in [
@@ -451,6 +487,7 @@ class _Reach:
     inside: int = 0  # of those, frames with the hand inside the zone (a pass-through is not a reach)
     hand_lo: tuple[float, float] = (1.0, 1.0)  # the box around the hand's places in the zone, as frame shares
     hand_hi: tuple[float, float] = (0.0, 0.0)
+    takeover: int = 0  # consecutive frames another person has led the zone
     t_enter: float = 0.0
     t_last: float = 0.0
     track_id: int | None = None
@@ -519,6 +556,21 @@ class MotionInteractionDetector:
             d = np.hypot(xs - (rx0 + rx1) / 2, ys - (ry0 + ry1) / 2)
             far = d >= np.quantile(d, 0.9)
             self.hand[t.track_id] = (float(xs[far].mean()), float(ys[far].mean()))
+
+    def _lead(self, near: Sequence[Track], r: _Reach, zone: tuple[float, float, float, float]) -> Track:
+        """The person a zone's reach is about when several are at it: the reach's own, unless it stopped
+        moving while another who moved has a hand in the zone. A new reach goes to such a mover."""
+        if self.hands is None:
+            return near[0]
+
+        def active(t: Track) -> bool:
+            hand = self.hand.get(t.track_id)
+            return t.track_id in self.trail and self._moved(t) and hand is not None and _gap(hand, zone) == 0
+
+        own = next((t for t in near if t.track_id == r.track_id and r.frames), None)
+        if own is not None and (own.track_id not in self.trail or self._moved(own)):
+            return own
+        return next((t for t in near if t is not own and active(t)), own or near[0])
 
     def _moved(self, t: Track) -> bool:
         """Whether any edge of the person box shifted by MOVED_FRAC of its height within MOVED_FRAMES: an idle
@@ -602,6 +654,17 @@ class MotionInteractionDetector:
             # a head scores like a hand: on a moving person a near-best one at a shelf beats an off-shelf best
             if self._moved(t) and to_shelf(best) > WIN:
                 best = min((d for d in mine if d.score >= best.score - HAND_SCORE_SLACK), key=to_shelf)
+            rest = min(self.trail[t.track_id], key=lambda q: (q[2] - q[0]) * (q[3] - q[1]))
+            if t.bbox[2] - t.bbox[0] > ARM_OUT * (
+                rest[2] - rest[0]
+            ):  # an arm out of the body: its far end is the hand
+                body = ((rest[0] + rest[2]) / 2, (rest[1] + rest[3]) / 2)
+                best = max(
+                    (d for d in mine if d.score >= best.score - HAND_SCORE_SLACK),
+                    key=lambda d: np.hypot(
+                        (d.bbox[0] + d.bbox[2]) / 2 - body[0], (d.bbox[1] + d.bbox[3]) / 2 - body[1]
+                    ),
+                )
             b = best.bbox
             at = ((b[0] + b[2]) / 2 / frame.width, (b[1] + b[3]) / 2 / frame.height)
             last = self.hand.get(t.track_id)
@@ -653,13 +716,24 @@ class MotionInteractionDetector:
                 and owner.get(t.track_id, z.id) == z.id
             ]
             r = self.reach[z.id]
-            if near:
+            lead = self._lead(near, r, rects[z.id]) if near else None
+            if lead is not None and r.frames and lead.track_id != r.track_id and self.hands is not None:
+                r.takeover += 1
+                own = next((t for t in near if t.track_id == r.track_id), None)
+                if own is not None and r.takeover < self.clock.n(HANDOVER_MIN):
+                    lead = own  # the other must lead for a while before this reach is split
+                else:  # another person's reach now: this one is over, theirs starts next frame
+                    near, lead = [], None
+                    r.streak_out = self.clock.n(self.cfg.exit_frames)
+            elif r.takeover:
+                r.takeover = 0
+            if near and lead is not None:
                 if not r.frames:
-                    r.t_enter, r.track_id = frame.ts, near[0].track_id
+                    r.t_enter, r.track_id = frame.ts, lead.track_id
                 r.frames, r.streak_out, r.t_last = r.frames + 1, 0, frame.ts
                 if motion >= self.motion_min:
                     r.moved, r.motion_sum = r.moved + 1, r.motion_sum + motion
-                hand = self.hand.get(near[0].track_id)
+                hand = self.hand.get(lead.track_id)
                 x0, y0, x1, y1 = rects[z.id]
                 ex, ey = HAND_EDGE_PX / frame.width, HAND_EDGE_PX / frame.height
                 near_in = hand is not None and x0 - ex <= hand[0] <= x1 + ex and y0 - ey <= hand[1] <= y1 + ey
