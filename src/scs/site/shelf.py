@@ -14,10 +14,10 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel
 
-from scs.contracts import Event, EventType, FrameRef, Track
+from scs.contracts import Detection, Event, EventType, FrameRef, Track
 from scs.geometry import normalize_bbox
 from scs.site.config import Interaction, StoreZone
-from scs.site.hands import HandDetector
+from scs.site.hands import WIN, HandDetector
 from scs.site.interaction import event_id
 
 SHELF_SCHEMA = "scs.site.shelf_event/1"
@@ -27,6 +27,11 @@ ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
 NOMINAL_DT = 0.1  # s between frames that the frame counts below are written for (10 fps)
 HAND_MOVED_MIN = 1  # frames of motion in the zone a detected-hand reach needs
 HAND_STILL_MIN = 5  # frames a detected hand held in the zone makes a touch with no motion at all
+HAND_SCORE_SLACK = 0.15  # score a hand may trail an off-shelf best one by and still win for being at a shelf
+SAME_PERSON_OVERLAP = 0.2  # least IoU between a track's consecutive boxes for them to be one person
+MOVED_FRAC = 0.1  # share of its height a person box edge must shift to count as a person who moved
+MOVED_FRAMES = 10  # frames (1 s at NOMINAL_DT) in which that shift is looked for
+TRAIL = 64  # person boxes kept per track for that look
 HAND_EDGE_PX = 3.0  # pixels outside the zone edge that still count as the hand inside it
 HAND_INSIDE_MIN = 2  # frames the detected hand must stay inside the zone
 RESCAN = 10  # frames after which a still person box is scanned for hands anyway
@@ -369,6 +374,12 @@ def _rect(z: StoreZone) -> tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    """Intersection over union of two pixel boxes."""
+    both = max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    return both / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - both)
+
+
 def _gap(p: tuple[float, float], r: tuple[float, float, float, float]) -> float:
     """Distance from a point to a rectangle (0 inside it)."""
     return float(np.hypot(max(r[0] - p[0], 0, p[0] - r[2]), max(r[1] - p[1], 0, p[1] - r[3])))
@@ -409,6 +420,7 @@ class MotionInteractionDetector:
         self.scanned: dict[int | None, int] = {}  # frame index of each track's last hand scan
         self.scans = -1  # hand scans so far; the first is a full-box scan
         self.boxes: dict[int | None, deque[tuple[float, float, float, float]]] = {}
+        self.trail: dict[int | None, deque[tuple[float, float, float, float]]] = {}  # recent pixel boxes
         self.owner: dict[int | None, str] = {}  # the zone each track is reaching into
         self.covered: set[str] = set()
         self.reach = {z.id: _Reach() for z in self.zones}
@@ -448,6 +460,14 @@ class MotionInteractionDetector:
             far = d >= np.quantile(d, 0.9)
             self.hand[t.track_id] = (float(xs[far].mean()), float(ys[far].mean()))
 
+    def _moved(self, t: Track) -> bool:
+        """Whether any edge of the person box shifted by MOVED_FRAC of its height within MOVED_FRAMES: an idle
+        person standing by a shelf has not, and a detector's stray hand on them is not a reach."""
+        trail = list(self.trail[t.track_id])[-self.clock.n(MOVED_FRAMES) - 1 :]
+        now = trail[-1]
+        shift = max(abs(a - b) for old in trail for a, b in zip(old, now, strict=True))
+        return shift > MOVED_FRAC * (now[3] - now[1])
+
     def _detected_hands(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> None:
         """The best-scoring detected hand in each person box, scanned only where the box has motion (or every
         RESCAN frames): a still box keeps its last hand, a scanned box with no hand clears the track."""
@@ -461,9 +481,15 @@ class MotionInteractionDetector:
         moving = None if prev is None else cv2.absdiff(g, prev) > DIFF_LEVEL
         h, w = g.shape
         due: list[Track] = []
+        ids = {t.track_id for t in tracks}
+        self.trail = {k: v for k, v in self.trail.items() if k in ids}  # a person who left starts a new trail
         for t in tracks:
             if t.state == "lost":
                 continue
+            trail = self.trail.setdefault(t.track_id, deque(maxlen=TRAIL))
+            if trail and _overlap(trail[-1], t.bbox) < SAME_PERSON_OVERLAP:
+                trail.clear()  # a box that barely overlaps the last is another person under the same track id
+            trail.append(t.bbox)
             x0, y0, x1, y1 = normalize_bbox(t.bbox, frame)
             area = (
                 None
@@ -505,7 +531,18 @@ class MotionInteractionDetector:
                 if (x0, y0, x1, y1) != t.bbox:  # lost near the last place: look over the whole box next frame
                     self.scanned[t.track_id] = -RESCAN
                 continue
-            b = max(mine, key=lambda d: d.score).bbox
+            best = max(mine, key=lambda d: d.score)
+            fw, fh = frame.width, frame.height
+            shelves = [(x0 * fw, y0 * fh, x1 * fw, y1 * fh) for x0, y0, x1, y1 in map(_rect, self.zones)]
+
+            def to_shelf(d: Detection, shelves: list[tuple[float, float, float, float]] = shelves) -> float:
+                c = ((d.bbox[0] + d.bbox[2]) / 2, (d.bbox[1] + d.bbox[3]) / 2)
+                return min(_gap(c, r) for r in shelves)
+
+            # a head scores like a hand: on a moving person a near-best one at a shelf beats an off-shelf best
+            if self._moved(t) and to_shelf(best) > WIN:
+                best = min((d for d in mine if d.score >= best.score - HAND_SCORE_SLACK), key=to_shelf)
+            b = best.bbox
             at = ((b[0] + b[2]) / 2 / frame.width, (b[1] + b[3]) / 2 / frame.height)
             last = self.hand.get(t.track_id)
             if (  # mid-reach, a detection that leaves the zone the last hand was in is a misdetection

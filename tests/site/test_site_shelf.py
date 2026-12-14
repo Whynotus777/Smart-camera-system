@@ -576,3 +576,67 @@ def test_a_rescued_reach_after_a_separate_visit_that_moved_no_item_is_a_touch(dt
 @pytest.mark.parametrize("dt", [0.1, 0.2])
 def test_a_rescued_reach_right_after_the_previous_one_that_moved_no_item_is_not_a_touch(dt: float) -> None:
     assert _rescued_touch(0.4, dt) == (["pickup"], {("s1", "weak_touch"): 1})
+
+
+class TwoHands(StubHands):
+    """A detector that sees a blob scoring 0.9 at (blob_x, 70) and a hand by the shelf at (180, 70)."""
+
+    def __init__(self, blob_x: int, near_score: float) -> None:
+        super().__init__(None)
+        self.blob_x, self.near_score = blob_x, near_score
+
+    def detect(self, batch, regions=None):  # noqa: ANN001, ANN201
+        return [
+            [
+                Detection(frame=ref, bbox=(self.blob_x, 70, self.blob_x + 32, 102), score=0.9, cls="hand"),
+                Detection(frame=ref, bbox=(180, 70, 212, 102), score=self.near_score, cls="hand"),
+            ]
+            for ref, _ in batch
+        ]
+
+
+def _walk(det: MotionInteractionDetector, frames: int, speed: int) -> list[Event]:
+    """A person box (140 px tall) sliding speed px a frame beside the s1 shelf, then gone."""
+    img, found = np.full((360, 640, 3), 228, np.uint8), []
+    for k in range(frames + 4):
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        x = 20 + speed * k
+        img[150:190, 100 + 10 * k : 140 + 10 * k] = 40 * (k % 2)  # something moves in the box: it is scanned
+        tracks = [Track(frame=ref, track_id=1, bbox=(x, 60, x + 540, 200), score=0.9)] if k < frames else []
+        found += det.update(ref, img.copy(), tracks)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("blob_x", "near_score", "speed", "hand_x"),
+    [
+        (400, 0.8, 20, 196),  # a head far from the shelf scores a little higher: the hand at the shelf wins
+        (400, 0.5, 20, 416),  # but not a weak one
+        (366, 0.8, 20, 382),  # a best hand already at the shelf edge stays
+        (400, 0.8, 0, 416),  # and so does one on a person who is standing still
+    ],
+)
+def test_a_near_best_hand_at_the_shelf_replaces_a_best_off_it_only_for_a_person_who_moves(
+    blob_x: int, near_score: float, speed: int, hand_x: int
+) -> None:
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=TwoHands(blob_x, near_score))  # type: ignore[arg-type]
+    _walk(det, 8, speed)
+    assert round(det.hand[1][0] * 640) == hand_x
+
+
+def test_an_idle_person_by_a_shelf_with_a_stray_hand_in_it_is_not_a_touch() -> None:
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=TwoHands(400, 0.8))  # type: ignore[arg-type]
+    assert _walk(det, 12, 0) == []
+
+
+def test_a_new_person_under_the_same_track_id_has_not_moved_just_by_arriving() -> None:
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=TwoHands(400, 0.8))  # type: ignore[arg-type]
+    img = np.full((360, 640, 3), 228, np.uint8)
+    for k in range(8):
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        x0, x1, y1 = (
+            (20 + 20 * k, 560 + 20 * k, 200) if k < 4 else (150, 400, 110)
+        )  # a walker, then someone idle
+        track = Track(frame=ref, track_id=1, bbox=(x0, 60, x1, y1), score=0.9)
+        det.update(ref, img.copy(), [track])
+    assert not det._moved(track)
