@@ -25,6 +25,7 @@ MOTION_SOURCE = "scs.site.shelf.motion@1"
 Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
 HAND_MOVED_MIN = 1  # frames of motion in the zone a detected-hand reach needs
+HAND_STILL_MIN = 5  # frames a detected hand held in the zone makes a touch with no motion at all
 HAND_INSIDE_MIN = 2  # frames the detected hand must stay inside the zone
 RESCAN = 10  # frames after which a still person box is scanned for hands anyway
 NEAR = 32  # px around a track's last hand that is searched instead of its whole box
@@ -255,6 +256,9 @@ class ShelfChange:
         action, conf, changed = classify(before, after, mask, MARGIN)
         if e.data.get("needs_change") and action == "touch":  # a weak reach with no item change is no event
             self.drop(z.id, "weak_touch")
+            return None
+        if e.data.get("touch_only") and action != "touch":  # a hand with no motion moved no item
+            self.drop(z.id, "still_change")
             return None
         shelf = ShelfEvent(
             store=self.store,
@@ -504,11 +508,16 @@ class MotionInteractionDetector:
                     strict = (  # the original rule: enough motion and the hand inside
                         r.moved >= self.cfg.enter_frames and r.inside >= self.cfg.enter_frames
                     )
+                    still = (  # a hand held in the zone is a touch even where nothing moves
+                        self.hands is not None and r.inside >= HAND_STILL_MIN
+                    )
                     relaxed = (  # a detected hand needs less motion, but only an item change may vouch for it
                         self.hands is not None and r.moved >= HAND_MOVED_MIN and r.inside >= HAND_INSIDE_MIN
                     )
-                    if strict or relaxed:
-                        out.append(self._event(z, r, weak=not strict))
+                    if strict or still or relaxed:
+                        out.append(
+                            self._event(z, r, weak=not (strict or still), touch_only=not (strict or relaxed))
+                        )
                     self.reach[z.id] = _Reach()
         return out
 
@@ -516,7 +525,7 @@ class MotionInteractionDetector:
     def _overlaps(b: tuple[float, float, float, float], r: tuple[float, float, float, float]) -> bool:
         return b[0] < r[2] and r[0] < b[2] and b[1] < r[3] and r[1] < b[3]
 
-    def _event(self, z: StoreZone, r: _Reach, weak: bool = False) -> Event:
+    def _event(self, z: StoreZone, r: _Reach, weak: bool = False, touch_only: bool = False) -> Event:
         clip = [r.t_enter - self.cfg.pre_roll_s, r.t_last + self.cfg.post_roll_s]
         return Event(
             event_id=event_id(self.camera_id, self.epoch, r.track_id, z.id, f"{r.t_enter:.3f}", "m"),
@@ -534,6 +543,7 @@ class MotionInteractionDetector:
                 "hands": [],
                 "frames_in": r.frames,
                 **({"needs_change": True} if weak else {}),
+                **({"touch_only": True} if touch_only else {}),
                 "aisle": z.aisle,
                 "planogram": z.planogram,
                 "epoch": self.epoch,

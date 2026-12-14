@@ -31,12 +31,12 @@ GATES = {
     "overhead": {
         "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
         "motion": {"pickup": (0.9, 0.6), "put_back": (0.9, 0.6), "touch": (0.9, 0.8)},
-        "motion_hand": {"pickup": (0.9, 0.8), "put_back": (0.9, 0.7), "touch": (0.9, 0.8)},
+        "motion_hand": {"pickup": (0.9, 0.8), "put_back": (0.9, 0.7), "touch": (0.95, 0.95)},
     },
     "overhead_linger": {  # shopper stays over the shelf 0-2 s after the reach
         "pose": {"pickup": (0.95, 0.9), "put_back": (0.95, 0.9), "touch": (0.9, 0.9)},
         "motion": {"pickup": (0.9, 0.5), "put_back": (0.9, 0.5), "touch": (0.7, 0.6)},
-        "motion_hand": {"pickup": (0.9, 0.8), "put_back": (0.9, 0.8), "touch": (0.8, 0.7)},
+        "motion_hand": {"pickup": (0.9, 0.8), "put_back": (0.9, 0.8), "touch": (0.95, 0.85)},
     },
 }
 
@@ -349,4 +349,17 @@ def test_a_short_put_back_with_a_detected_hand_emits_an_event_without_a_second_m
             img[60:100, 100:160] = 40
         tracks = [Track(frame=ref, track_id=1, bbox=(150, 60, 350, 200), score=0.9)] if here else []
         found += det.update(ref, img.copy(), tracks)
+    assert len(found) == events and all(e.zone_id == "s1" for e in found)
+
+
+@pytest.mark.parametrize(("frames_held", "events"), [(6, 1), (3, 0)])
+def test_a_hand_held_in_the_zone_is_a_reach_with_no_motion_but_a_brief_pass_is_not(
+    frames_held: int, events: int
+) -> None:
+    det = MotionInteractionDetector("cam", ZONES, Interaction(), hands=StubHands((180, 70)))  # type: ignore[arg-type]
+    img, found = np.full((360, 640, 3), 228, np.uint8), []
+    for k in range(14):
+        ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=640, height=360)
+        tracks = [Track(frame=ref, track_id=1, bbox=(150, 60, 350, 200), score=0.9)]
+        found += det.update(ref, img.copy(), tracks if 2 <= k < 2 + frames_held else [])
     assert len(found) == events and all(e.zone_id == "s1" for e in found)
