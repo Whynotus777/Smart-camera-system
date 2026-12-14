@@ -24,6 +24,7 @@ SHELF_SCHEMA = "scs.site.shelf_event/1"
 MOTION_SOURCE = "scs.site.shelf.motion@1"
 Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
+NOMINAL_DT = 0.1  # s between frames that the frame counts below are written for (10 fps)
 HAND_MOVED_MIN = 1  # frames of motion in the zone a detected-hand reach needs
 HAND_STILL_MIN = 5  # frames a detected hand held in the zone makes a touch with no motion at all
 HAND_EDGE_PX = 3.0  # pixels outside the zone edge that still count as the hand inside it
@@ -360,6 +361,13 @@ class MotionInteractionDetector:
         self.owner: dict[int | None, str] = {}  # the zone each track is reaching into
         self.covered: set[str] = set()
         self.reach = {z.id: _Reach() for z in self.zones}
+        self.dts: deque[float] = deque(maxlen=8)  # recent gaps between frames: the stream's real frame rate
+        self.last_ts: float | None = None
+
+    def _n(self, frames: int) -> int:
+        """A count written for NOMINAL_DT frames, as the same span of seconds at the observed frame rate."""
+        dt = float(np.median(self.dts)) if self.dts else NOMINAL_DT
+        return max(1, int(frames * NOMINAL_DT / dt + 0.5))
 
     @property
     def busy(self) -> set[str]:
@@ -420,7 +428,7 @@ class MotionInteractionDetector:
             if (
                 area is None
                 or area.sum() >= 3
-                or frame.frame_idx - self.scanned.get(t.track_id, -RESCAN) >= RESCAN
+                or frame.frame_idx - self.scanned.get(t.track_id, -RESCAN) >= self._n(RESCAN)
             ):
                 due.append(t)
                 self.scanned[t.track_id] = frame.frame_idx
@@ -458,6 +466,9 @@ class MotionInteractionDetector:
     def update(self, frame: FrameRef, img: np.ndarray, tracks: Sequence[Track]) -> list[Event]:
         import cv2
 
+        if self.last_ts is not None and frame.ts > self.last_ts:
+            self.dts.append(frame.ts - self.last_ts)
+        self.last_ts = frame.ts
         if self.hands is not None:
             self._detected_hands(frame, img, tracks)
         else:
@@ -508,15 +519,18 @@ class MotionInteractionDetector:
                 continue
             if r.frames:
                 r.streak_out += 1
-                if r.streak_out >= self.cfg.exit_frames:
+                if r.streak_out >= self._n(self.cfg.exit_frames):
                     strict = (  # the original rule: enough motion and the hand inside
-                        r.moved >= self.cfg.enter_frames and r.inside >= self.cfg.enter_frames
+                        r.moved >= self._n(self.cfg.enter_frames)
+                        and r.inside >= self._n(self.cfg.enter_frames)
                     )
                     still = (  # a hand held in the zone is a touch even where nothing moves
-                        self.hands is not None and r.inside >= HAND_STILL_MIN
+                        self.hands is not None and r.inside >= self._n(HAND_STILL_MIN)
                     )
                     relaxed = (  # a detected hand needs less motion, but only an item change may vouch for it
-                        self.hands is not None and r.moved >= HAND_MOVED_MIN and r.inside >= HAND_INSIDE_MIN
+                        self.hands is not None
+                        and r.moved >= self._n(HAND_MOVED_MIN)
+                        and r.inside >= self._n(HAND_INSIDE_MIN)
                     )
                     if strict or still or relaxed:
                         out.append(
@@ -560,7 +574,8 @@ class MotionInteractionDetector:
         out = [
             self._event(z, r)
             for z in self.zones
-            if (r := self.reach[z.id]).moved >= self.cfg.enter_frames and r.inside >= self.cfg.enter_frames
+            if (r := self.reach[z.id]).moved >= self._n(self.cfg.enter_frames)
+            and r.inside >= self._n(self.cfg.enter_frames)
         ]
         self.reach = {z.id: _Reach() for z in self.zones}
         return out
