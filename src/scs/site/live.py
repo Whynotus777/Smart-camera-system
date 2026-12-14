@@ -117,6 +117,7 @@ class LiveService:
             return []
         events: list[Event] = []
         posed: list[tuple[CameraState, FrameRef, Any, list[Track]]] = []
+        moving: list[tuple[CameraState, FrameRef, Any, list[Track]]] = []
         for (ref, img), dets in zip(batch, self.detector.detect(list(batch)), strict=True):
             st = self.cams[ref.camera_id]
             tracks = st.tracker.update(dets, img)
@@ -130,8 +131,11 @@ class LiveService:
             if st.smoother is not None:
                 posed.append((st, ref, img, tracks))
             elif st.motion is not None:
-                closed = st.motion.update(ref, img, tracks, self._wrists(st, ref, img, tracks))
-                events += st.change.update(img, st.motion.busy, closed, ts=ref.ts)
+                moving.append((st, ref, img, tracks))
+        for (st, ref, img, tracks), wrists in zip(moving, self._wrists(moving), strict=True):
+            assert st.motion is not None
+            closed = st.motion.update(ref, img, tracks, wrists)
+            events += st.change.update(img, st.motion.busy, closed, ts=ref.ts)
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
             closed = st.shelf.update(ref, poses, tracks)
@@ -146,21 +150,29 @@ class LiveService:
         return events
 
     def _wrists(
-        self, st: CameraState, ref: FrameRef, img: Any, tracks: list[Track]
-    ) -> dict[int, tuple[float, float] | None] | None:
-        """The pose model's extended wrist per gated person. Fails closed: if pose fails the hand detector (or
-        the motion proxy) carries on as if it were off."""
-        if not st.wrists or self.estimator is None:
-            return None
-        job = (ref, img, gate_tracks(tracks, st.cam.zones, self.gate_types))
+        self, items: list[tuple[CameraState, FrameRef, Any, list[Track]]]
+    ) -> list[dict[int, tuple[float, float] | None] | None]:
+        """Each wrist camera's extended wrist per gated person, from one batched pose call for the frame.
+        Fails closed: if pose fails the hand detector (or the motion proxy) carries on as if it were off."""
+        out: list[dict[int, tuple[float, float] | None] | None] = [None] * len(items)
+        asked = [k for k, item in enumerate(items) if item[0].wrists]
+        if not asked or self.estimator is None:
+            return out
+        jobs = [
+            (items[k][1], items[k][2], gate_tracks(items[k][3], items[k][0].cam.zones, self.gate_types))
+            for k in asked
+        ]
         try:
             many = getattr(self.estimator, "estimate_many", None)
-            poses = many([job])[0] if many else self.estimator.estimate(*job)
+            raw = many(jobs) if many else [self.estimator.estimate(*j) for j in jobs]
         except Exception:  # noqa: BLE001 (whatever the backend raised, the wrist is simply absent this frame)
-            logger.warning("%s: pose failed, using the hand detector", ref.camera_id, exc_info=True)
-            return None
-        st.counts["poses"] += len(poses)
-        return wrists_from_poses(poses, ref.width, ref.height, self.cfg.interaction.wrist_min_conf)
+            logger.warning("pose failed, using the hand detector", exc_info=True)
+            return out
+        for k, poses in zip(asked, raw, strict=True):
+            st, ref = items[k][0], items[k][1]
+            st.counts["poses"] += len(poses)
+            out[k] = wrists_from_poses(poses, ref.width, ref.height, self.cfg.interaction.wrist_min_conf)
+        return out
 
     def _poses(self, items: list[tuple[CameraState, FrameRef, Any, list[Track]]]) -> list[list[Pose]]:
         """Gate to interaction zones, one batched pose call for all cameras, causal smoothing per camera."""

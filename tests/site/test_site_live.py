@@ -127,3 +127,19 @@ def test_a_failing_pose_model_fails_closed_to_the_hand_detector(cfg, tmp_path):
     feed(svc, 0.0, 1.0)
     st = svc.cams["cam01"]
     assert st.counts["analysed"] > 0 and st.counts["poses"] == 0 and not st.motion.hand
+
+
+def test_the_wrist_path_adds_little_per_frame_over_the_pose_model_itself(cfg, tmp_path, capsys):
+    """CPU cost of gating, batching and turning poses into wrists, with a stub model that costs nothing."""
+    import time
+
+    svc = wrist_service(cfg, EventLog(tmp_path / "e.sqlite"), FakeEstimator())
+    img = np.zeros((4, 4, 3), np.uint8)
+    items = [(svc.cams["cam01"], ref(1.2 + i / 15, seq=i), img, []) for i in range(300)]
+    t0 = time.perf_counter()
+    for item in items:
+        svc._wrists([item])
+    ms = 1000 * (time.perf_counter() - t0) / len(items)
+    with capsys.disabled():
+        print(f"wrist path overhead: {ms:.3f} ms per frame (stub pose model)")
+    assert ms < 5

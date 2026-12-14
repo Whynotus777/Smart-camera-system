@@ -64,6 +64,7 @@ BINS = {  # name -> (url, sha256, member to extract)
     ),
 }
 BUCKET, CROP, KBPS_4K = "soak", 32, 6144
+SMOKE_WAIT_S = 180.0  # s the smoke waits for its clip: it lands in 76-86 s on a good runner, so 90 s flaked
 LEAK_CORR, UNTOUCHED_CORR = 0.75, 0.9  # above: not fully hidden; above: never pixelated at all
 
 
@@ -853,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
                     secs,
                     segment_s,
                     a.every,
-                    wait_s=90.0 if a.smoke else 0.0,
+                    wait_s=SMOKE_WAIT_S if a.smoke else 0.0,
                 )
             )
             print(json.dumps(results[-1]), flush=True)
