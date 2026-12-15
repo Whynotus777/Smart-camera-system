@@ -50,3 +50,11 @@ Suppress when the evidence is below the threshold (missing evidence counts as no
 
 The 3 false events (30_2 at 33.8 s, 41.6 s, 42.0 s) have peak motion 0.05-0.10 and mean 0.03-0.04, inside the real events'
 range (0.05-0.41, 0.02-0.20). Neither motion nor wrist approach separates them; no suppressor was added.
+
+### Labelled never_cleared events (eval/labels/never_cleared_v1.jsonl): 81 events, 53 yes, 17 no, 11 unclear
+
+Zone-motion, person-box movement, event length and wrist features were swept on the labelled set. Single features do not
+separate (AUC of no-below-yes: mean zone motion 0.72, peak 0.68, box movement 0.67; wrist approach 0.44). With at most one real
+event lost, the best single cut suppresses 4 of 17 no (more than 10 confident wrist samples) and the best pair, found by search
+over the 70 judged events, suppresses 8 of 17 (peak motion < 0.105 and length > 1.6 s). That pair is fitted in-sample and is left
+out of the code.

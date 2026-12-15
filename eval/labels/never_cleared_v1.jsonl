@@ -1,0 +1,81 @@
+{"video": "40_1", "zone": "bay2", "t_start": 50.8, "t_end": 51.8, "label": "yes", "evidence": "forearm enters the bay from 50.8 s and stays on the shelf front"}
+{"video": "40_1", "zone": "bay3", "t_start": 52.0, "t_end": 53.6, "label": "yes", "evidence": "arm extended into the bay for the whole window"}
+{"video": "40_1", "zone": "bay3", "t_start": 53.8, "t_end": 54.0, "label": "yes", "evidence": "arm in the bay, hand at the shelf front; blue item appears at 54.6 s"}
+{"video": "40_1", "zone": "bay2", "t_start": 54.2, "t_end": 55.8, "label": "yes", "evidence": "arm up at the shelf, item held at 55.0-56.4 s"}
+{"video": "41_1", "zone": "bay7", "t_start": 54.2, "t_end": 56.2, "label": "yes", "evidence": "arm reaches the shelf from the right, hand on a product at 55.2-56.2 s"}
+{"video": "41_1", "zone": "bay3", "t_start": 65.6, "t_end": 67.4, "label": "yes", "evidence": "arm extended into the bay from 66.0 s, item taken by 68.0 s"}
+{"video": "28_2", "zone": "bay3", "t_start": 11.6, "t_end": 11.8, "label": "yes", "evidence": "hand and forearm reach into the bay at 12.0-12.4 s"}
+{"video": "28_2", "zone": "bay3", "t_start": 40.0, "t_end": 41.8, "label": "unclear", "evidence": "shopper at the shelf lip with hands near the body; item in hand at 42.4 s, no clear contact"}
+{"video": "28_2", "zone": "bay2", "t_start": 41.8, "t_end": 42.6, "label": "yes", "evidence": "hands on the lower shelf row, item in hand by 42.6 s"}
+{"video": "28_2", "zone": "bay4", "t_start": 65.0, "t_end": 66.4, "label": "yes", "evidence": "arm up to the shelf, item in hand at 65.8-66.4 s"}
+{"video": "28_2", "zone": "bay5", "t_start": 68.6, "t_end": 68.6, "label": "yes", "evidence": "arm up holding a bag at the shelf"}
+{"video": "28_2", "zone": "bay4", "t_start": 66.6, "t_end": 69.0, "label": "yes", "evidence": "arm up with a bag at the shelf for the whole window"}
+{"video": "28_2", "zone": "bay4", "t_start": 69.8, "t_end": 70.2, "label": "yes", "evidence": "bag held at the shelf front"}
+{"video": "30_2", "zone": "bay5", "t_start": 8.8, "t_end": 9.8, "label": "yes", "evidence": "arm reaches toward the shelf at 8.8-9.2 s, bag in hand at 10.4 s"}
+{"video": "30_2", "zone": "bay5", "t_start": 10.0, "t_end": 17.0, "label": "no", "evidence": "shopper stands below the shelf holding a bag at the chest, no arm toward the shelf"}
+{"video": "30_2", "zone": "bay5", "t_start": 17.2, "t_end": 24.4, "label": "no", "evidence": "shopper stands holding a bag at the chest for the whole window"}
+{"video": "30_2", "zone": "bay5", "t_start": 24.6, "t_end": 33.0, "label": "no", "evidence": "hands stay at the chest handling the held bag, none reaches the shelf"}
+{"video": "30_2", "zone": "bay5", "t_start": 33.8, "t_end": 35.0, "label": "unclear", "evidence": "held bag touches the shelf lip at 34.4-35.6 s, no product contact visible"}
+{"video": "30_2", "zone": "bay4", "t_start": 42.0, "t_end": 42.0, "label": "no", "evidence": "purple bag held at the belly, standing still"}
+{"video": "30_2", "zone": "bay5", "t_start": 41.6, "t_end": 44.6, "label": "no", "evidence": "bag held at the chest, hand rises to the lip only at 45.2 s"}
+{"video": "30_2", "zone": "bay5", "t_start": 52.2, "t_end": 54.6, "label": "yes", "evidence": "arm up with a yellow item at the shelf at 53.4-54.4 s"}
+{"video": "30_2", "zone": "bay5", "t_start": 55.2, "t_end": 55.8, "label": "yes", "evidence": "arm up with a blue bag at the shelf"}
+{"video": "30_2", "zone": "bay5", "t_start": 56.4, "t_end": 57.0, "label": "yes", "evidence": "bag lowered from the shelf, arm in the bay"}
+{"video": "32_2", "zone": "bay4", "t_start": 56.2, "t_end": 56.2, "label": "unclear", "evidence": "shopper only just arriving, hand not yet at the shelf"}
+{"video": "32_2", "zone": "bay3", "t_start": 56.4, "t_end": 57.8, "label": "yes", "evidence": "arm reaches the shelf at 56.4-57.0 s, blue item in hand"}
+{"video": "32_2", "zone": "bay2", "t_start": 68.4, "t_end": 68.6, "label": "yes", "evidence": "hand on the lower product row, wrist on the product row"}
+{"video": "32_2", "zone": "bay1", "t_start": 68.8, "t_end": 71.2, "label": "unclear", "evidence": "hands together at the chest, low shelf lip possibly touched at 69-70 s"}
+{"video": "41_2", "zone": "bay6", "t_start": 51.8, "t_end": 53.0, "label": "yes", "evidence": "striped sleeve arm reaches the bay from 52.0 s"}
+{"video": "41_2", "zone": "bay7", "t_start": 53.4, "t_end": 54.4, "label": "yes", "evidence": "arm raised in the bay for the whole window"}
+{"video": "28_3", "zone": "bay2", "t_start": 35.2, "t_end": 37.8, "label": "yes", "evidence": "arm reaches the shelf at 36.4-38.4 s"}
+{"video": "28_3", "zone": "bay2", "t_start": 38.4, "t_end": 38.4, "label": "yes", "evidence": "arm reaches up and right at the shelf"}
+{"video": "28_3", "zone": "bay3", "t_start": 38.0, "t_end": 40.0, "label": "yes", "evidence": "arm raised to the shelf at 38-40 s"}
+{"video": "28_3", "zone": "bay3", "t_start": 40.2, "t_end": 46.4, "label": "yes", "evidence": "arm at the shelf at 41.4-45.2 s"}
+{"video": "28_3", "zone": "bay3", "t_start": 48.8, "t_end": 50.4, "label": "yes", "evidence": "arm at the shelf at 48.8-50.4 s"}
+{"video": "28_3", "zone": "bay3", "t_start": 52.0, "t_end": 52.0, "label": "yes", "evidence": "arm at the shelf at 51.4 s, item at the belly by 52.0 s"}
+{"video": "27_1", "zone": "bay5", "t_start": 8.0, "t_end": 10.6, "label": "yes", "evidence": "arm reaches into the bay at 8.4-9.2 s, packet held at the chest after"}
+{"video": "27_1", "zone": "bay4", "t_start": 12.0, "t_end": 12.2, "label": "no", "evidence": "packet held at the chest with both hands, nothing reaches the shelf"}
+{"video": "27_1", "zone": "bay3", "t_start": 21.6, "t_end": 21.6, "label": "yes", "evidence": "arm extended up to the shelf at 22.0-22.2 s"}
+{"video": "27_1", "zone": "bay4", "t_start": 21.8, "t_end": 23.8, "label": "yes", "evidence": "arm reaches the shelf at 22.0 s, item in hand by 22.8 s"}
+{"video": "27_1", "zone": "bay3", "t_start": 24.0, "t_end": 26.2, "label": "unclear", "evidence": "red packet held up below the shelf lip, put-back or hold not visible"}
+{"video": "27_1", "zone": "bay4", "t_start": 26.4, "t_end": 26.6, "label": "unclear", "evidence": "arm over the lip with a packet moving away, put-back or take not visible"}
+{"video": "28_1", "zone": "bay7", "t_start": 35.4, "t_end": 36.4, "label": "yes", "evidence": "arm extended into the bay at 56.0-56.4 s"}
+{"video": "28_1", "zone": "bay2", "t_start": 55.2, "t_end": 55.8, "label": "unclear", "evidence": "shopper at the lip with hands low, contact not visible"}
+{"video": "28_1", "zone": "bay3", "t_start": 56.2, "t_end": 56.6, "label": "yes", "evidence": "arm at the shelf lip 56.4-56.8 s, item in hand at 57.2 s"}
+{"video": "28_1", "zone": "bay2", "t_start": 56.8, "t_end": 60.0, "label": "no", "evidence": "white packet held at the chest for the whole window"}
+{"video": "29_1", "zone": "bay3", "t_start": 45.0, "t_end": 45.6, "label": "yes", "evidence": "arm up to the shelf at 45.2-46.2 s, wrist on the shelf front"}
+{"video": "29_1", "zone": "bay2", "t_start": 45.8, "t_end": 47.2, "label": "unclear", "evidence": "arm raised to the right of the bay at 45.8 s, contact not visible"}
+{"video": "29_1", "zone": "bay3", "t_start": 47.4, "t_end": 48.4, "label": "yes", "evidence": "arm raised to the shelf, wrist on the front at 47.4-48.4 s"}
+{"video": "29_1", "zone": "bay3", "t_start": 52.0, "t_end": 52.0, "label": "yes", "evidence": "arm up to the shelf at 52.2-52.6 s"}
+{"video": "29_1", "zone": "bay4", "t_start": 52.2, "t_end": 53.2, "label": "yes", "evidence": "arm raised to the shelf at 52.6-53.8 s"}
+{"video": "30_1", "zone": "bay7", "t_start": 5.8, "t_end": 7.4, "label": "yes", "evidence": "arm extended into the bay at 6.0-7.4 s"}
+{"video": "30_1", "zone": "bay4", "t_start": 20.2, "t_end": 21.4, "label": "yes", "evidence": "arm up to the shelf at 21.4-22.0 s"}
+{"video": "30_1", "zone": "bay3", "t_start": 22.2, "t_end": 22.8, "label": "yes", "evidence": "arm raised to the shelf at 22.0-22.4 s"}
+{"video": "30_1", "zone": "bay3", "t_start": 23.4, "t_end": 24.4, "label": "no", "evidence": "item held at the chest, no arm toward the shelf"}
+{"video": "30_1", "zone": "bay3", "t_start": 24.6, "t_end": 29.8, "label": "unclear", "evidence": "blue item held at the chest for 5 s, arm rises once at 25.6 s"}
+{"video": "30_1", "zone": "bay2", "t_start": 31.2, "t_end": 32.6, "label": "yes", "evidence": "arm extends to the shelf at 32.6 s"}
+{"video": "30_1", "zone": "bay2", "t_start": 32.8, "t_end": 36.2, "label": "yes", "evidence": "arm reaches the shelf at 32.8-33.4 s, item at the chest after"}
+{"video": "30_1", "zone": "bay3", "t_start": 39.0, "t_end": 41.2, "label": "yes", "evidence": "arm up to the shelf at 39.2-40.0 s"}
+{"video": "30_1", "zone": "bay3", "t_start": 41.4, "t_end": 51.0, "label": "yes", "evidence": "arm to the shelf at 43.4 s, items held for the rest of the 9.6 s"}
+{"video": "30_1", "zone": "bay3", "t_start": 51.8, "t_end": 51.8, "label": "yes", "evidence": "arm up with the hand at the lip at 52.0-52.4 s"}
+{"video": "30_1", "zone": "bay3", "t_start": 52.4, "t_end": 52.4, "label": "yes", "evidence": "arm up at the shelf at 52.6-53.0 s"}
+{"video": "30_1", "zone": "bay4", "t_start": 52.0, "t_end": 53.6, "label": "yes", "evidence": "arm up at the shelf with items at 52.8-53.2 s"}
+{"video": "30_1", "zone": "bay3", "t_start": 53.0, "t_end": 59.2, "label": "yes", "evidence": "arm at the shelf at 52.4-53.0 s, packet held at the lip after"}
+{"video": "30_1", "zone": "bay3", "t_start": 59.4, "t_end": 61.6, "label": "no", "evidence": "packet held near the face and chest, no shelf contact"}
+{"video": "31_1", "zone": "bay3", "t_start": 6.6, "t_end": 7.0, "label": "yes", "evidence": "arm sweeps in and up to the shelf at 7.2-7.6 s"}
+{"video": "31_1", "zone": "bay2", "t_start": 7.2, "t_end": 8.2, "label": "yes", "evidence": "hand on the top shelf at 7.6-8.8 s"}
+{"video": "31_1", "zone": "bay3", "t_start": 25.0, "t_end": 28.6, "label": "no", "evidence": "shopper walks up, hands at the chest holding an item"}
+{"video": "31_1", "zone": "bay4", "t_start": 28.8, "t_end": 30.2, "label": "no", "evidence": "item held near the face, no arm to the shelf"}
+{"video": "32_1", "zone": "bay3", "t_start": 11.4, "t_end": 12.4, "label": "unclear", "evidence": "shopper at the lip, hands in the lower row, contact not visible"}
+{"video": "32_1", "zone": "bay2", "t_start": 12.6, "t_end": 13.6, "label": "no", "evidence": "item held at the chest, hands away from the shelf"}
+{"video": "32_1", "zone": "bay3", "t_start": 16.4, "t_end": 17.6, "label": "no", "evidence": "shopper stands below the lip with hands low, no reach"}
+{"video": "32_1", "zone": "bay5", "t_start": 44.0, "t_end": 45.4, "label": "yes", "evidence": "arm extended into the bay at 44.0-45.4 s"}
+{"video": "32_1", "zone": "bay3", "t_start": 56.0, "t_end": 57.0, "label": "yes", "evidence": "arm reaches the shelf at 56.6-57.6 s, blue item taken"}
+{"video": "32_1", "zone": "bay2", "t_start": 57.2, "t_end": 58.6, "label": "yes", "evidence": "arm at the shelf lip at 57.2-59.2 s with a blue item"}
+{"video": "33_1", "zone": "bay5", "t_start": 15.0, "t_end": 20.6, "label": "no", "evidence": "shopper stands below the shelf holding an item, no reach"}
+{"video": "33_1", "zone": "bay4", "t_start": 26.6, "t_end": 27.0, "label": "no", "evidence": "packet held at the chest, standing"}
+{"video": "34_1", "zone": "bay2", "t_start": 11.2, "t_end": 11.4, "label": "unclear", "evidence": "packet in motion beside the shelf, no shelf contact visible"}
+{"video": "34_1", "zone": "bay1", "t_start": 17.8, "t_end": 17.8, "label": "yes", "evidence": "arm raises a packet to the shelf at 17.8-18.4 s"}
+{"video": "35_1", "zone": "bay7", "t_start": 46.6, "t_end": 47.6, "label": "yes", "evidence": "arm extends into the bay at 47.0-47.6 s"}
+{"video": "37_1", "zone": "bay5", "t_start": 52.0, "t_end": 53.8, "label": "no", "evidence": "hands in the basket below the shelf"}
+{"video": "37_1", "zone": "bay5", "t_start": 54.4, "t_end": 58.2, "label": "no", "evidence": "packet placed into the basket, hands below the shelf"}
