@@ -17,7 +17,7 @@ from scs.contracts import Event, FrameRef, Pose, Track
 from scs.site.config import Interaction, StoreZone
 from scs.site.hands import HandDetector
 from scs.site.interaction import ShelfInteractionDetector
-from scs.site.shelf import ACTIONS, MotionInteractionDetector, ShelfChange, covered_zones
+from scs.site.shelf import ACTIONS, MotionInteractionDetector, ShelfChange, covered_zones, person_boxes
 
 FIGURE = Path(__file__).parent / "assets" / "selftest_figure.jpg"
 FIGURE_BOX = (264, 7, 108, 332)  # the generated person in the asset (D-FINE box at 640x360)
@@ -376,7 +376,12 @@ def run(
             closed = motion.update(ref, img, tracks)
             busy = motion.busy
         out += change.update(
-            img, busy, closed, covered_zones(zones, tracks, ref) if path == "pose" else (), ref.ts
+            img,
+            busy,
+            closed,
+            covered_zones(zones, tracks, ref) if path == "pose" else (),
+            ref.ts,
+            person_boxes(tracks, ref),
         )
         spent.append(time.perf_counter() - t0)
     reaches = (

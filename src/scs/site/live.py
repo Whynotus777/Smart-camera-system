@@ -35,7 +35,7 @@ from scs.perception.pose_smooth import LivePoseSmoother
 from scs.site.config import StoreCamera, StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.interaction import ShelfInteractionDetector, ZoneDwell
-from scs.site.shelf import MotionInteractionDetector, ShelfChange, covered_zones
+from scs.site.shelf import MotionInteractionDetector, ShelfChange, covered_zones, person_boxes
 from scs.site.wrists import wrists_from_poses
 
 logger = logging.getLogger(__name__)
@@ -135,7 +135,9 @@ class LiveService:
         for (st, ref, img, tracks), wrists in zip(moving, self._wrists(moving), strict=True):
             assert st.motion is not None
             closed = st.motion.update(ref, img, tracks, wrists)
-            events += st.change.update(img, st.motion.busy, closed, ts=ref.ts)
+            events += st.change.update(
+                img, st.motion.busy, closed, ts=ref.ts, people=person_boxes(tracks, ref)
+            )
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
             closed = st.shelf.update(ref, poses, tracks)

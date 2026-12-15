@@ -39,6 +39,7 @@ HAND_SCORE_SLACK = 0.15  # score a hand may trail an off-shelf best one by and s
 SAME_PERSON_OVERLAP = 0.2  # least IoU between a track's consecutive boxes for them to be one person
 MOVED_FRAC = 0.1  # share of its height a person box edge must shift to count as a person who moved
 MOVED_FRAMES = 10  # frames (1 s at NOMINAL_DT) in which that shift is looked for
+TRAIL_MAX = 300  # crops of a busy zone kept for the times its changes happened
 TRAIL = 64  # person boxes kept per track for that look
 HAND_OUT_MIN = 10  # frames a detected hand stays outside the zone before the reach is over
 HAND_EDGE_PX = 3.0  # pixels outside the zone edge that still count as the hand inside it
@@ -53,6 +54,10 @@ RESCUED_TOUCH_GAP_S = 1.0
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 SPLIT_GAP_S = 0.5  # s after a reach closes in which the same person's next is its tail
 INTRUSION_MAX = 0.01  # share of the context ring that may change before a crop counts as holding a person
+WINDOW_KEEP_S = 10.0  # s the windows of closed reaches are kept, for the reaches that settle after them
+PERSON_PAD = 8  # px a person box is grown by before a region touching it counts as under the person
+WINDOW_SLACK_S = 0.2  # s either side of a reach's window that a change still counts as made in it
+BLOB_MIN = 150  # px of changed pixels a separate change region needs to be one product's worth
 MARGIN = 16  # px of context around a zone that the before/after alignment also sees
 LEAD_FRAMES = 5  # the before-crop is this many frames older than the reach: an arm arrives before its hand
 LIGHT_GAIN = (0.6, 1.6)  # contrast change a lighting fit may explain
@@ -208,8 +213,59 @@ def intrusion(before: np.ndarray, after: np.ndarray, margin: int) -> float:
     return float(_changed(g0, g1, ring).sum() / ring.sum())
 
 
+def change_times(
+    before: np.ndarray,
+    after: np.ndarray,
+    trail: Sequence[tuple[float, np.ndarray, np.ndarray | None]],
+    labels: np.ndarray,
+    regions: Sequence[int],
+    margin: int,
+) -> dict[int, float]:
+    """The first time of each change region (a label in labels, over the margin-trimmed zone) at which its
+    diff from the before view reached half of its final size, read off the zone's crops over the reach. Only
+    frames where no person box touches the region count, so a body is never read as a change; a region not
+    seen in the open before it changed has no time."""
+    import cv2
+
+    def grey(img: np.ndarray) -> np.ndarray:
+        return cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
+
+    g0 = grey(before)
+    dx, dy = align(g0, grey(after))
+    inner = (slice(margin, -margin), slice(margin, -margin)) if margin else (slice(None), slice(None))
+    ones = np.ones(g0[inner].shape, bool)
+    final = _changed(g0[inner], np.roll(np.roll(grey(after), -dy, 0), -dx, 1)[inner], ones)
+    half = {c: 0.5 * int((final & (labels == c)).sum()) for c in regions}
+    out: dict[int, float] = {}
+    calm: set[int] = set()  # regions seen in the open before they changed
+    unseen: set[int] = set()
+    for ts, img, covered in trail:
+        if img.shape != before.shape:
+            continue
+        g1 = np.roll(np.roll(grey(img), -dy, 0), -dx, 1)
+        g1 = g1 + float(np.clip(np.median(g0) - np.median(g1), -60, 60))
+        now = _changed(g0[inner], g1[inner], ones)
+        hidden = None if covered is None else covered[inner]
+        for c in regions:
+            if c in out or c in unseen or (hidden is not None and (hidden & (labels == c)).any()):
+                continue
+            if int((now & (labels == c)).sum()) < max(1.0, half[c]):
+                calm.add(c)
+            elif c in calm:
+                out[c] = ts
+            else:
+                unseen.add(c)  # first seen already changed: it happened out of sight, when is not known
+    return out
+
+
 def classify(
-    before: np.ndarray, after: np.ndarray, mask: np.ndarray | None = None, margin: int = 0
+    before: np.ndarray,
+    after: np.ndarray,
+    mask: np.ndarray | None = None,
+    margin: int = 0,
+    trail: Sequence[tuple[float, np.ndarray, np.ndarray | None]] = (),
+    own: tuple[float, float] = (0.0, 0.0),
+    others: Sequence[tuple[float, float]] = (),
 ) -> tuple[Action, float, float]:
     """(type, confidence, changed share) from the zone before and after a reach. Crops carry margin px of
     context: the after crop is aligned to the before crop over the whole crop, and its lighting is matched
@@ -218,6 +274,7 @@ def classify(
     margin is compared."""
     import cv2
 
+    whole = (before, after)
     g0 = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
     g1 = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
     dx, dy = align(g0, g1)
@@ -231,6 +288,8 @@ def classify(
         before, after, g0, lit = before[inner], after[inner], g0[inner], [g[inner] for g in lit]
     inside = mask if mask is not None else np.ones(g0.shape, bool)
     changed_px = min((_changed(g0, g1, inside) for g1 in lit), key=lambda c: int(c.sum()))
+    if others and trail and changed_px.any():
+        changed_px = _without_others(*whole, changed_px, trail, own, others, margin)
     changed = float(changed_px.sum() / max(1, inside.sum()))
     if changed < TOUCH_MAX:
         return "touch", round(1.0 - 0.5 * changed / TOUCH_MAX, 3), changed
@@ -238,6 +297,30 @@ def classify(
     extent = min(1.0, changed / (3 * TOUCH_MAX))
     conf = round(min(1.0, abs(delta) / 0.25) * 0.6 + 0.4 * extent, 3)
     return ("put_back" if delta > 0 else "pickup"), conf, changed
+
+
+def _without_others(
+    before: np.ndarray,
+    after: np.ndarray,
+    changed: np.ndarray,
+    trail: Sequence[tuple[float, np.ndarray, np.ndarray | None]],
+    own: tuple[float, float],
+    others: Sequence[tuple[float, float]],
+    margin: int,
+) -> np.ndarray:
+    """The changed pixels less every change region that first appeared inside another reach's window on the
+    zone and not inside this reach's own: that region is the other reach's item, in both views."""
+    import cv2
+
+    count, labels = cv2.connectedComponents(cv2.dilate(changed.astype(np.uint8), np.ones((3, 3), np.uint8)))
+    regions = [c for c in range(1, count) if int((changed & (labels == c)).sum()) >= BLOB_MIN]
+    when = change_times(before, after, trail, labels, regions, margin)
+
+    def inside(t: float, window: tuple[float, float]) -> bool:
+        return window[0] - WINDOW_SLACK_S <= t <= window[1] + WINDOW_SLACK_S
+
+    theirs = [c for c, t in when.items() if not inside(t, own) and any(inside(t, o) for o in others)]
+    return changed & ~np.isin(labels, theirs)
 
 
 class FrameClock:
@@ -295,6 +378,10 @@ class ShelfChange:
     # last quiet crop per zone, kept after its queue is cleared
     seen: dict[str, np.ndarray] = field(default_factory=dict)
     pending: list[_Pending] = field(default_factory=list)
+    trail: dict[str, deque[tuple[float, np.ndarray, np.ndarray | None]]] = field(
+        default_factory=dict
+    )  # a busy zone's crops
+    windows: dict[str, list[tuple[float, float, str]]] = field(default_factory=dict)  # (start, end, reach)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
     running: list[Future[Event]] = field(default_factory=list)
     clock: FrameClock = field(default_factory=FrameClock)
@@ -309,9 +396,11 @@ class ShelfChange:
         closed: Sequence[Event],
         occluded: Collection[str] = (),
         ts: float | None = None,
+        people: Sequence[tuple[float, float, float, float]] = (),
     ) -> list[Event]:
         """occluded: zones under a person box right now. They are never sampled as quiet, and a closed reach
-        waits (up to MAX_WAIT frames, then is dropped: no event rather than a guess) until its zone clears."""
+        waits (up to MAX_WAIT frames, then is dropped: no event rather than a guess) until its zone clears.
+        people: the person boxes (frame shares), so a body in the zone's crops is not read as a change."""
         by_id = {z.id: z for z in self.zones}
         self.clock.tick(ts)
         lead, settle, max_wait = (self.clock.n(n) for n in (LEAD_FRAMES, SETTLE_FRAMES, MAX_WAIT))
@@ -331,6 +420,12 @@ class ShelfChange:
                     held = self.quiet[z.id] = deque(held or (), maxlen=lead)
                 held.append(crop(img, z, MARGIN))
                 self.seen[z.id] = held[-1]
+        for z in self.zones:
+            if ts is None or not (z.id in busy or any(p.event.zone_id == z.id for p in self.pending)):
+                self.trail.pop(z.id, None)
+            else:
+                under = person_pixels(people, z, img.shape[1], img.shape[0])
+                self.trail.setdefault(z.id, deque(maxlen=TRAIL_MAX)).append((ts, crop(img, z, MARGIN), under))
         for e in closed:
             if (zone := e.zone_id) is not None and zone in by_id:
                 earlier = any(p.event.zone_id == zone for p in self.pending)
@@ -363,6 +458,8 @@ class ShelfChange:
                     e = e.model_copy(update={"data": {**e.data, "needs_change": True, "rescued_gap_s": gap}})
                     self.late.discard(zone)
                 self.ended[zone] = float(e.data.get("t_end", e.ts))
+                kept = [w for w in self.windows.get(zone, []) if w[1] > e.ts - WINDOW_KEEP_S]
+                self.windows[zone] = [*kept, (e.ts, self.ended[zone], e.event_id)]
                 # a reach begun while an earlier one on its zone settled takes the quiet crop between them
                 stays = zone in occluded and e.source == MOTION_SOURCE  # closed under a person who stays:
                 now = crop(img, by_id[zone], MARGIN) if stays else None  # its after-view is now
@@ -394,7 +491,16 @@ class ShelfChange:
             if before is None or before.shape != after.shape:  # no clean view from before the reach: no event
                 self.drop(zid, "no_before_view")
                 continue
-            job = (p.event, by_id[zid], before, after, zone_mask(by_id[zid], w, h))
+            wins = [(a, b) for a, b, who in self.windows.get(zid, []) if who != p.event.event_id]
+            job = (
+                p.event,
+                by_id[zid],
+                before,
+                after,
+                zone_mask(by_id[zid], w, h),
+                tuple(self.trail.get(zid, ())),
+                wins,
+            )
             if self.pool is None:
                 if (done := self._finish(*job)) is not None:
                     out.append(done)
@@ -409,9 +515,17 @@ class ShelfChange:
         self.dropped[(zone, reason)] = self.dropped.get((zone, reason), 0) + 1
 
     def _finish(
-        self, e: Event, z: StoreZone, before: np.ndarray, after: np.ndarray, mask: np.ndarray
+        self,
+        e: Event,
+        z: StoreZone,
+        before: np.ndarray,
+        after: np.ndarray,
+        mask: np.ndarray,
+        trail: Sequence[tuple[float, np.ndarray, np.ndarray | None]] = (),
+        others: Sequence[tuple[float, float]] = (),
     ) -> Event | None:
-        action, conf, changed = classify(before, after, mask, MARGIN)
+        own = (e.ts, float(e.data.get("t_end", e.ts)))
+        action, conf, changed = classify(before, after, mask, MARGIN, trail, own, others)
         apart = e.data.get("rescued_gap_s", 0.0) >= RESCUED_TOUCH_GAP_S  # a separate visit, not a split tail
         if e.data.get("needs_change") and action == "touch" and not ("rescued_gap_s" in e.data and apart):
             self.drop(z.id, "weak_touch")
@@ -454,9 +568,29 @@ class ShelfChange:
         return out
 
 
+def person_pixels(
+    people: Sequence[tuple[float, float, float, float]], z: StoreZone, w: int, h: int
+) -> np.ndarray | None:
+    """The pixels of the zone's margined crop under a person box grown by PERSON_PAD (None if none are)."""
+    x0, y0, _, _ = zone_rect(z, w, h)
+    ox, oy = x0 - MARGIN, y0 - MARGIN
+    x1, y1 = zone_rect(z, w, h)[2:]
+    out = np.zeros((y1 - y0 + 2 * MARGIN, x1 - x0 + 2 * MARGIN), bool)
+    for b in people:
+        a = max(0, int(b[0] * w - ox - PERSON_PAD)), max(0, int(b[1] * h - oy - PERSON_PAD))
+        c = int(b[2] * w - ox + PERSON_PAD), int(b[3] * h - oy + PERSON_PAD)
+        out[a[1] : max(0, c[1]), a[0] : max(0, c[0])] = True
+    return out if out.any() else None
+
+
+def person_boxes(tracks: Sequence[Track], frame: FrameRef) -> list[tuple[float, float, float, float]]:
+    """The live person boxes as shares of the frame."""
+    return [normalize_bbox(t.bbox, frame) for t in tracks if t.state != "lost"]
+
+
 def covered_zones(zones: Sequence[StoreZone], tracks: Sequence[Track], frame: FrameRef) -> set[str]:
     """Zones with at least OCCLUDED_SHARE of their area under a live person box (the body hides the shelf)."""
-    boxes = [normalize_bbox(t.bbox, frame) for t in tracks if t.state != "lost"]
+    boxes = person_boxes(tracks, frame)
     out = set()
     for z in zones:
         r = _rect(z)

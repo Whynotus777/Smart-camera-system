@@ -18,6 +18,7 @@ from scs.site.hands import WIN, features
 from scs.site.live import LiveService, tracker_factory
 from scs.site.metrics import render
 from scs.site.shelf import (
+    MARGIN,
     MAX_WAIT,
     MOTION_SOURCE,
     SHELF_SCHEMA,
@@ -25,6 +26,8 @@ from scs.site.shelf import (
     ShelfChange,
     align,
     classify,
+    crop,
+    zone_mask,
     zone_rect,
 )
 from scs.site.shelf_eval import ZONES, Truth, episodes, evaluate, hand_detector, score, sprite
@@ -802,3 +805,38 @@ def test_a_hand_sweeping_across_the_zone_is_not_a_held_touch_but_a_slow_one_is(d
         return len(found)
 
     assert (trial(WIN + 8), trial(2)) == (0, 1)
+
+
+def test_a_change_made_inside_another_reachs_window_is_cut_from_this_reachs_views() -> None:
+    gap, restocked, taken = [True, True, False, True, True, True], FULL, [True, True, True, True, False, True]
+    z, w, h = ZONES[0], 640, 360
+    view = lambda products: crop(_shelf_frame(products), z, MARGIN)  # noqa: E731 (a one-line crop of the shelf)
+    # slot 2 is restocked at 1.2 s in the first reach (1.0-1.5 s), slot 4 emptied at 2.2 s in the second
+    frames = (
+        [(0.9, view(gap))] + [(1.2 + 0.1 * k, view(restocked)) for k in range(10)] + [(2.2, view(taken))] * 2
+    )
+    trail = [(ts, img, None) for ts, img in frames]
+    mask, first, second = zone_mask(z, w, h), (1.0, 1.5), (2.0, 2.5)
+    both = classify(view(gap), view(taken), mask, MARGIN)
+    mine = classify(view(gap), view(taken), mask, MARGIN, trail, first, [second])
+    theirs = classify(view(gap), view(taken), mask, MARGIN, trail, second, [first])
+    assert (mine[0], theirs[0]) == ("put_back", "pickup")
+    assert (
+        mine[2] < 0.7 * both[2] and theirs[2] < 0.7 * both[2]
+    )  # each keeps about half of what the pair changed
+    assert classify(view(gap), view(taken), mask, MARGIN, trail, first, [])[2] == both[2]  # alone: unchanged
+
+
+def test_a_region_always_under_a_person_box_has_no_change_time_and_is_kept() -> None:
+    gap, restocked, taken = [True, True, False, True, True, True], FULL, [True, True, True, True, False, True]
+    z, w, h = ZONES[0], 640, 360
+    view = lambda products: crop(_shelf_frame(products), z, MARGIN)  # noqa: E731 (a one-line crop of the shelf)
+    body = np.ones(view(gap).shape[:2], bool)  # a lingering shopper over the whole zone while slot 4 empties
+    frames = [(0.9, view(gap), None)] + [(1.2 + 0.1 * k, view(restocked), None) for k in range(10)]
+    trail = frames + [(2.2, view(taken), body)] * 2
+    mask, first = zone_mask(z, w, h), (1.0, 1.5)
+    both = classify(view(gap), view(taken), mask, MARGIN)
+    mine = classify(view(gap), view(taken), mask, MARGIN, trail, first, [(2.0, 2.5)])
+    assert mine[2] == both[2]  # slot 4 was never seen in the open: nothing is cut, as before
+    no_clean = [(ts, img, body) for ts, img, _ in trail]
+    assert classify(view(gap), view(taken), mask, MARGIN, no_clean, first, [(2.0, 2.5)])[2] == both[2]

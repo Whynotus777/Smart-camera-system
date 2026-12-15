@@ -11,7 +11,7 @@ import numpy as np
 
 from scs.contracts import Event, FrameRef, Track
 from scs.site.config import Interaction
-from scs.site.shelf import MotionInteractionDetector, ShelfChange
+from scs.site.shelf import MotionInteractionDetector, ShelfChange, person_boxes
 from scs.site.shelf_eval import H, Truth, W, hand_detector
 from scs.site.shelf_eval_two import TwoScene, episodes_two
 
@@ -35,7 +35,9 @@ def run_wrist(frames: list, wrists: Wrists, sigma: float | None, seed: int = 999
             if sigma is not None and box:
                 dx, dy = rng.normal(0, sigma, 2) if sigma else (0.0, 0.0)
                 seen[i + 1] = None if wrist is None else ((wrist[0] + dx) / W, (wrist[1] + dy) / H)
-        out += change.update(img, det.busy, det.update(ref, img, tracks, seen), (), ref.ts)
+        out += change.update(
+            img, det.busy, det.update(ref, img, tracks, seen), (), ref.ts, person_boxes(tracks, ref)
+        )
     return out + change.flush(det.flush())
 
 

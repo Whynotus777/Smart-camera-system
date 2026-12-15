@@ -13,7 +13,7 @@ import numpy as np
 
 from scs.contracts import Event, FrameRef, Track
 from scs.site.config import Interaction
-from scs.site.shelf import MotionInteractionDetector, ShelfChange
+from scs.site.shelf import MotionInteractionDetector, ShelfChange, person_boxes
 from scs.site.shelf_eval import ACTIONS, FPS, H, OverheadScene, Truth, W, hand_detector, sprite
 
 Box = tuple[float, float, float, float]
@@ -183,7 +183,9 @@ def run_two(frames: list, cfg: Interaction | None = None) -> tuple[list[Event], 
     for k, (ts, img, boxes) in enumerate(frames):
         ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=ts, width=W, height=H)
         tracks = [Track(frame=ref, track_id=i + 1, bbox=b, score=0.9) for i, b in enumerate(boxes) if b]
-        out += change.update(img, det.busy, det.update(ref, img, tracks), (), ref.ts)
+        out += change.update(
+            img, det.busy, det.update(ref, img, tracks), (), ref.ts, person_boxes(tracks, ref)
+        )
     out += change.flush(det.flush())
     return out, change.dropped
 
