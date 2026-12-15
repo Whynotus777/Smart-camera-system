@@ -12,7 +12,7 @@ binary serves every store and every role and only the config path changes.
     label-import CONFIG EXPORT       merge a Label Studio JSON export back over the auto labels
     camera-config CONFIG [--apply]   compare cameras with the YAML over ONVIF; --apply pushes the differences
     commission CONFIG                install-day checks end to end; exit 0 pass, 1 fail, 2 refused
-    fetch-models                     download the pinned face and person detectors (sha256 checked)
+    fetch-models [--pose]            download the pinned face, person (and RTMPose) models, sha256 checked
     fleet FLEET_CONFIG               central monitor: alert on cameras down > 1 min, disks > 85 %
 
 Each `run` role is its own process (Docker service or systemd unit) so a crash in one never
@@ -142,6 +142,10 @@ def cmd_fetch_models(args: argparse.Namespace) -> int:
     from scs.site.blur import fetch_model
     from scs.site.blur_people import fetch_person_model
 
+    if args.pose:
+        from scs.perception.pose_rtmpose import fetch_model as fetch_pose_model
+
+        print(fetch_pose_model())
     if not args.face_only:  # the record-only standby image exports no clips and skips the 41 MB person model
         print(fetch_person_model())
     print(fetch_model())
@@ -224,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     cc.set_defaults(fn=cmd_camera_config)
     fm = sub.add_parser("fetch-models")
     fm.add_argument("--face-only", action="store_true", help="skip the person detector (record-only images)")
+    fm.add_argument("--pose", action="store_true", help="also the RTMPose-m ONNX (a 50 MB zip)")
     fm.set_defaults(fn=cmd_fetch_models)
     cm = sub.add_parser("commission")
     cm.add_argument("config")

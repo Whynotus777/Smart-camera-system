@@ -130,7 +130,8 @@ audio off, and a dedicated low-privilege RTSP user.
    `/srv/scs/models`, inside the image:
    - D-FINE: `python -m scs.perception.detect_export dfine`, then copy `models/dfine-s/dfine_bf16_b16.engine` to
      `/srv/scs/models/dfine-s/` (recipe and hashes in `models/MANIFEST.yaml`, `docs/reports/T03-detect-track.md`).
-   - RTMPose-m (needs PR #18, see ticket 1): `python -m scs.perception.pose_trt <rtmpose-m_body7.onnx> /srv/scs/models/rtmpose/rtmpose-m_body7_b32_fp16.engine --max-batch 32`.
+   - RTMPose-m: `scripts/build_rtmpose_engine.sh` (trtexec FP16 from the sha256-pinned ONNX it downloads) writes
+     `/srv/scs/models/rtmpose/rtmpose-m_body7_b32_fp16.engine`; `scripts/orin_selfcheck.sh` runs it, then times the pose path.
 6. **Verify:** `ssh -L 8780:127.0.0.1:8780 <box>`, open http://127.0.0.1:8780. Every camera should show a fresh
    segment and decode fps near 15; walk an aisle and reach into a shelf: a pickup candidate appears within
    seconds, its clip 60–70 s later (waits for the segment to close). `curl -f 127.0.0.1:8780/healthz` is the

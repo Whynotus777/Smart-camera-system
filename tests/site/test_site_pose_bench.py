@@ -1,5 +1,5 @@
-"""Tests that the pose benchmark makes one batched backend call per _wrists, falls back to a labelled
-reference only when the configured backend is not installed, and reports the backend it used."""
+"""Tests that the pose benchmark makes one batched backend call per _wrists, falls back to ONNX
+only when the configured backend cannot load, and reports the backend it used."""
 
 import json
 
@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from scs.site.config import StoreConfig
-from scs.site.pose_bench import STORE_ZERO, ReferenceBackend, choose_backend, main, measure, rig
+from scs.site.pose_bench import STORE_ZERO, choose_backend, main, measure, rig
 
 
 class CountingBackend:
@@ -32,13 +32,14 @@ def test_one_batched_backend_call_covers_every_camera():
     assert len(be.calls) == 6 and out["p50_ms"] <= out["p99_ms"] and out["iters"] == 5
 
 
-def test_auto_uses_the_reference_only_when_the_configured_backend_is_missing():
+def test_auto_falls_back_to_onnx_only_when_the_configured_backend_cannot_load(monkeypatch):
     cfg = StoreConfig.load(STORE_ZERO)
+    monkeypatch.setattr("scs.site.pose_bench.RTMPoseOnnx", lambda: "onnx-stub")
     missing = cfg.model_copy(
         update={"inference": cfg.inference.model_copy(update={"pose_backend": "no.such:Mod"})}
     )
     be, label = choose_backend(missing, "auto")
-    assert isinstance(be, ReferenceBackend) and "no.such:Mod is not installed" in label
+    assert be == "onnx-stub" and "no.such:Mod unavailable" in label
     with pytest.raises(ImportError):
         choose_backend(missing, "no.such:Mod")
 
@@ -48,4 +49,5 @@ def test_cli_prints_and_writes_the_backend_it_used(tmp_path, capsys):
     assert main(["--backend", "reference", "--cameras", "2", "--iters", "2", "--out", str(out)]) == 0
     printed = json.loads(capsys.readouterr().out.removeprefix("pose_bench "))
     assert printed == json.loads(out.read_text())
-    assert printed["backend"] == "reference" and printed["reference_only"] is True and printed["cameras"] == 2
+    assert printed["backend"] == "reference" and printed["runtime"] == "numpy-reference"
+    assert printed["reference_only"] is True and printed["cameras"] == 2

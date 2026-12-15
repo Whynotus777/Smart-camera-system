@@ -1,7 +1,7 @@
 """Times LiveService._wrists, the batched pose call across N cameras, at p50 and p99 after warm-up, on the
-store config's pose backend (TensorRT on an Orin) or a labelled CPU reference when it isn't installed.
+store config's pose backend (RTMPose on TensorRT, an Orin) or, where that cannot load, RTMPose on ONNX CPU.
 
-    python -m scs.site.pose_bench [--cameras 4] [--people 2] [--iters 50] [--backend auto|reference|mod:Class]
+    python -m scs.site.pose_bench [--cameras 4] [--people 2] [--iters 50] [--backend auto|onnx|reference|M:C]
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from scs.contracts import FrameRef, Track
 from scs.perception.pose import TopDownPoseEstimator
+from scs.perception.pose_rtmpose import RTMPoseOnnx
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.live import LiveService, load_object, tracker_factory
@@ -33,6 +34,7 @@ class ReferenceBackend:
     accuracy or a Jetson's speed."""
 
     model_id = "reference-conv-random-weights"
+    runtime = "numpy-reference"
     input_wh = (192, 256)
     max_batch = 8
 
@@ -56,17 +58,20 @@ class ReferenceBackend:
 
 
 def choose_backend(cfg: StoreConfig, spec: str) -> tuple[Any, str]:
-    """(backend, label). auto is the config's backend, kwargs and all, when its module imports, else the
-    reference; an installed backend that fails to start (no engine file) raises, so it is never hidden."""
+    """(backend, label). auto is the config's backend, kwargs and all; where it cannot load (no TensorRT here)
+    it is RTMPose on ONNX Runtime CPU. A backend that loads but fails to start (no engine) raises."""
     if spec == "reference":
         return ReferenceBackend(), "reference"
+    if spec == "onnx":
+        return RTMPoseOnnx(), "RTMPoseOnnx"
     if spec != "auto":
         return load_object(spec)(), spec
     try:
-        cls = load_object(cfg.inference.pose_backend)
-    except (ImportError, AttributeError):
-        return ReferenceBackend(), f"reference ({cfg.inference.pose_backend} is not installed)"
-    return cls(**cfg.inference.pose_kwargs), cfg.inference.pose_backend
+        return load_object(cfg.inference.pose_backend)(
+            **cfg.inference.pose_kwargs
+        ), cfg.inference.pose_backend
+    except (ImportError, AttributeError) as e:
+        return RTMPoseOnnx(), f"RTMPoseOnnx ({cfg.inference.pose_backend} unavailable: {e})"
 
 
 def rig(
@@ -119,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--people", type=int, default=2, help="gated people per camera")
     ap.add_argument("--iters", type=int, default=50)
     ap.add_argument(
-        "--backend", default="auto", help="auto, reference, or module:Class built with no arguments"
+        "--backend", default="auto", help="auto, onnx, reference, or module:Class built with no arguments"
     )
     ap.add_argument("--config", type=Path, default=STORE_ZERO)
     ap.add_argument("--out", type=Path)
@@ -130,7 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     result = {
         "backend": label,
         "model_id": backend.model_id,
-        "reference_only": isinstance(backend, ReferenceBackend),
+        "runtime": backend.runtime,
+        "reference_only": backend.runtime != "tensorrt",
         "host": platform.machine() + " " + platform.system(),
         "load_1m": round(os.getloadavg()[0], 1),
         "cameras": a.cameras,

@@ -30,7 +30,10 @@ record() {  # record NAME PASS|FAIL|SKIP DETAIL
 }
 if ((HOST)); then
   run() { "${SCS_PYTHON:-python3}" "$@"; }
+  runsh() { bash "$REPO/scripts/$1" "${@:2}"; }
 else
+  runsh() { docker run --rm --runtime nvidia -v "$MODELS:/srv/scs/models" -v "$REPO/scripts:/opt/scs/scripts:ro" \
+              -e SCS_PYTHON=python --entrypoint bash "$IMAGE" "/opt/scs/scripts/$1" "${@:2}"; }
   run() { docker run --rm --runtime nvidia -v "$MODELS:/opt/scs/models" -v "$REPO/tests/fixtures/video:/clips:ro" \
             -v "$MODELS:/srv/scs/models" -v "$REPO/configs:/opt/scs/configs:ro" \
             --entrypoint python "$IMAGE" "$@"; }
@@ -53,6 +56,7 @@ if ((DRY)); then
   record tensorrt-real SKIP "would import tensorrt and create a Builder on the real driver libraries"
   record engine-build SKIP "would run scs.perception.detect_export dfine"
   record gpu-bench SKIP "would run scs.perception.gpu_bench on the demo clip, 16 frames, 20 batches"
+  record pose-engine SKIP "would run scripts/build_rtmpose_engine.sh (trtexec, fp16, from the sha256-pinned ONNX)"
   record pose-bench SKIP "would run scs.site.pose_bench: LiveService._wrists across 4 cameras, p50 and p99"
 else
   t=$(run -c "$PROBE" 2>&1 | tail -n 1)
@@ -73,11 +77,17 @@ else
       else record gpu-bench FAIL "the TensorRT backend did not run: ${trt:0:160}"; fi
     else record gpu-bench FAIL "$(tail -n 1 <<<"$b" | cut -c1-200)"; fi
   else record gpu-bench SKIP "no engine"; fi
+  if [[ $t != tensorrt* ]]; then record pose-engine SKIP "tensorrt did not import"
+  else
+    t0=$SECONDS
+    if b=$(runsh build_rtmpose_engine.sh 2>&1); then record pose-engine PASS "engine built in $((SECONDS - t0)) s"
+    else record pose-engine FAIL "$(tail -n 1 <<<"$b" | cut -c1-200)"; fi
+  fi
   cfg=/opt/scs/configs/stores/store-zero.yaml; ((HOST)) && cfg=$REPO/configs/stores/store-zero.yaml
   mkdir -p "$MODELS"
   if b=$(run -m scs.site.pose_bench --config "$cfg" --cameras 4 --iters 50 --out "$MODELS/pose_bench.json" 2>&1); then
     pb=$(grep -a '^pose_bench ' <<<"$b" | cut -c12-)
-    if [[ $pb == *'"reference_only": true'* ]]; then record pose-bench SKIP "no pose backend installed yet, CPU reference only: ${pb:0:160}"
+    if [[ $pb == *'"reference_only": true'* ]]; then record pose-bench SKIP "TensorRT backend did not run, CPU reference only: ${pb:0:160}"
     else record pose-bench PASS "${pb:0:200}"; fi
   else record pose-bench FAIL "$(tail -n 1 <<<"$b" | cut -c1-200)"; fi
 fi
