@@ -129,11 +129,12 @@ def test_hybrid_falls_back_to_the_motion_proxy_when_the_wrist_is_unsure() -> Non
 
 
 def test_unquoted_clip_ids_stay_text(tmp_path: Path) -> None:
-    (tmp_path / "cfg.yaml").write_text(
-        "videos: v\nlabels: l\ncache: c\nnames: [27_1, 28_1]\nzone: {y: [0.3, 0.5], bays: 8}\n"
-    )
+    text = "videos: v\nlabels: l\ncache: c\nnames: [27_1, 28_1]\nstill_frames: 3\n"
+    text += "zone: {y: [0.3, 0.5], bays: 8}\n"
+    (tmp_path / "cfg.yaml").write_text(text)
     cfg = sr.Config.load(tmp_path / "cfg.yaml")
     assert cfg.names == ["27_1", "28_1"] and cfg.bays == 8 and cfg.y == (0.3, 0.5)
+    assert cfg.still_frames == 3
 
 
 def test_mat_labels_without_scipy_fail_with_a_clear_error(

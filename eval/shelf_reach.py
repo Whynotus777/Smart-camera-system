@@ -55,6 +55,9 @@ class Config:
     max_s: float = 75.0
     slack_s: float = 0.5  # an event matches an episode this close
     merge_gap_s: float = 1.0  # label intervals closer than this are one reach episode
+    still_frames: int = (
+        0  # a confident wrist this many (10 fps) frames in the zone opens a reach without motion
+    )
     hand_extend: float = 0.0  # the hand sits this fraction of the elbow-to-wrist vector beyond the wrist
     mat_classes: tuple[int, ...] = (
         0,
@@ -202,10 +205,14 @@ def replay(
     modes: Sequence[str] = MODES,
     min_conf: float = Interaction().wrist_min_conf,
     extend: float = 0.0,
+    still: int = 0,
 ) -> dict[str, list[tuple[float, float]]]:
     """(start, end) s of every reach event per mode, all modes stepped together so each frame is read once."""
     runs = {
-        m: (MotionInteractionDetector("eval", zs, Interaction()), ShelfChange("eval", "eval", zs))
+        m: (
+            MotionInteractionDetector("eval", zs, Interaction(still_pose_frames=still)),
+            ShelfChange("eval", "eval", zs),
+        )
         for m in modes
     }
     spans: dict[str, list[tuple[float, float]]] = {m: [] for m in modes}
@@ -251,7 +258,9 @@ def evaluate(
     out: dict[str, dict[str, int]] = {m: {} for m in MODES}
     for name, rows in rows_by_video.items():
         eps = episodes(read_labels(cfg, name), cfg.merge_gap_s, cfg.max_s)
-        for mode, spans in replay(rows, readers[name], zs, fps, extend=cfg.hand_extend).items():
+        for mode, spans in replay(
+            rows, readers[name], zs, fps, extend=cfg.hand_extend, still=cfg.still_frames
+        ).items():
             part = score(spans, eps, cfg.slack_s)
             out[mode] = {k: out[mode].get(k, 0) + v for k, v in part.items()}
     return out

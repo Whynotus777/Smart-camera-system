@@ -872,3 +872,28 @@ def test_a_brief_rescued_tail_with_a_share_near_the_threshold_is_not_a_typed_eve
         out = change.update(img, {z} if busy else set(), [closed] if closed else [], ts=k * 0.1)
         seen += [e.data["action"] for e in out]
     assert seen == [] and change.dropped.get((z, "weak_touch")) == 1
+
+
+def still_wrist_events(still: int, wrist: tuple[float, float] | None) -> list[Event]:
+    """A person at a shelf zone on a motionless scene, the pose wrist (if any) held at one spot, then gone."""
+    zone = StoreZone(id="z", type="shelf", polygon=[(0.2, 0.0), (0.8, 0.0), (0.8, 0.4), (0.2, 0.4)])
+    det = MotionInteractionDetector("c", [zone], Interaction(still_pose_frames=still))
+    img, out = np.full((240, 320, 3), 90, np.uint8), []
+    for k in range(24):
+        ref = FrameRef(camera_id="c", epoch=0, seq=k, frame_idx=k, ts=k / 10, width=320, height=240)
+        here = k < 12
+        tracks = [Track(frame=ref, track_id=1, bbox=(100.0, 40.0, 220.0, 230.0), score=0.9)] if here else []
+        out += det.update(ref, img, tracks, {1: wrist} if here and wrist else None)
+    return out + det.flush()
+
+
+def test_a_confident_wrist_held_in_the_zone_opens_a_touch_without_motion_only_when_asked() -> None:
+    assert still_wrist_events(0, (0.5, 0.2)) == []
+    (touch,) = still_wrist_events(4, (0.5, 0.2))
+    assert touch.data["touch_only"] is True and not touch.data.get("needs_change")
+
+
+def test_the_still_wrist_rule_needs_the_wrist_in_the_zone_for_long_enough() -> None:
+    assert still_wrist_events(4, (0.5, 0.8)) == [], "a wrist below the zone is not a touch"
+    assert still_wrist_events(4, None) == [], "with no wrist the motion proxy has nothing to hold"
+    assert still_wrist_events(20, (0.5, 0.2)) == [], "a wrist in the zone for less than N frames is a pass"

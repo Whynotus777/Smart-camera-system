@@ -53,6 +53,7 @@ class CameraState:
     change: ShelfChange
     dwell: ZoneDwell
     wrists: bool = False  # the hand comes from the pose model's wrist (motion path only)
+    shadow: MotionInteractionDetector | None = None  # pose-wrist path: logged, never emitted
     epoch: int = -1
     next_ts: float = -math.inf
     counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(COUNTERS, 0))
@@ -91,6 +92,9 @@ class LiveService:
             ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version, pool=self.shelf_pool),
             ZoneDwell(cam.camera_id, zones, epoch),
             wrists=posed and ic.pose_wrists,
+            shadow=MotionInteractionDetector(cam.camera_id, zones, ic, epoch)
+            if ic.shadow_wrists and self.estimator is not None and not ic.pose_wrists
+            else None,
         )
 
     def due(self, ref: FrameRef) -> bool:
@@ -134,13 +138,17 @@ class LiveService:
                 moving.append((st, ref, img, tracks))
         for (st, ref, img, tracks), wrists in zip(moving, self._wrists(moving), strict=True):
             assert st.motion is not None
-            closed = st.motion.update(ref, img, tracks, wrists)
+            closed = st.motion.update(ref, img, tracks, wrists if st.wrists else None)
+            self._shadow(st, ref, img, tracks, wrists, closed)
             events += st.change.update(
                 img, st.motion.busy, closed, ts=ref.ts, people=person_boxes(tracks, ref)
             )
+        shadowed = [item for item in posed if item[0].shadow is not None]
+        seen = {item[1].camera_id: w for item, w in zip(shadowed, self._wrists(shadowed), strict=True)}
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
             closed = st.shelf.update(ref, poses, tracks)
+            self._shadow(st, ref, img, tracks, seen.get(ref.camera_id), closed)
             events += st.change.update(
                 img,
                 {zid for (_, zid) in st.shelf.visits},
@@ -151,13 +159,37 @@ class LiveService:
         self.commit(events)
         return events
 
+    @staticmethod
+    def _shadow(
+        st: CameraState,
+        ref: FrameRef,
+        img: Any,
+        tracks: list[Track],
+        wrists: dict[int, tuple[float, float] | None] | None,
+        production: list[Event],
+    ) -> None:
+        """Runs the pose-wrist reach path on the frame production just saw and logs both streams, anonymous
+        track ids only. It changes nothing production emits; any failure switches it off for the camera."""
+        if st.shadow is None:
+            return
+        try:
+            shadow = st.shadow.update(ref, img, tracks, wrists)
+        except Exception:  # noqa: BLE001 (a shadow fault must never reach production)
+            logger.warning("shadow path failed, switched off for %s", ref.camera_id, exc_info=True)
+            st.shadow = None
+            return
+        for stream, events in (("production", production), ("pose_wrist", shadow)):
+            for e in events:
+                line = {"stream": stream, "camera": e.camera_id, "zone": e.zone_id, "track": e.track_id}
+                logger.info("shadow %s", json.dumps(line | {"ts": e.ts, "t_end": e.data.get("t_end", e.ts)}))
+
     def _wrists(
         self, items: list[tuple[CameraState, FrameRef, Any, list[Track]]]
     ) -> list[dict[int, tuple[float, float] | None] | None]:
         """Each wrist camera's extended wrist per gated person, from one batched pose call for the frame.
         Fails closed: if pose fails the hand detector (or the motion proxy) carries on as if it were off."""
         out: list[dict[int, tuple[float, float] | None] | None] = [None] * len(items)
-        asked = [k for k, item in enumerate(items) if item[0].wrists]
+        asked = [k for k, item in enumerate(items) if item[0].wrists or item[0].shadow is not None]
         if not asked or self.estimator is None:
             return out
         jobs = [

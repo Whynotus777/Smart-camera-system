@@ -632,6 +632,7 @@ class _Reach:
     moved: int = 0  # of those, frames with in-zone motion
     hand_out: int = 0  # consecutive frames the detected hand stayed outside the zone after being in it
     inside: int = 0  # of those, frames with the hand inside the zone (a pass-through is not a reach)
+    pose_inside: int = 0  # of those, frames the hand was a confident pose wrist inside the zone
     hand_lo: tuple[float, float] = (1.0, 1.0)  # the box around the hand's places in the zone, as frame shares
     hand_hi: tuple[float, float] = (0.0, 0.0)
     takeover: int = 0  # consecutive frames another person has led the zone
@@ -661,6 +662,7 @@ class MotionInteractionDetector:
         self.prev: dict[str, np.ndarray] = {}
         self.prev_frame: np.ndarray | None = None
         self.hand: dict[int | None, tuple[float, float]] = {}  # last hand proxy per anonymous track
+        self.pose_hands: set[int | None] = set()  # tracks whose hand this frame is a pose wrist
         self.scanned: dict[int | None, int] = {}  # frame index of each track's last hand scan
         self.scans = -1  # hand scans so far; the first is a full-box scan
         self.boxes: dict[int | None, deque[tuple[float, float, float, float]]] = {}
@@ -845,6 +847,7 @@ class MotionInteractionDetector:
                 self.hand.pop(track_id, None)
             else:
                 self.hand[track_id] = wrist
+        self.pose_hands = {t for t, w in (wrists or {}).items() if w is not None}
         rects = {z.id: _rect(z) for z in self.zones}
         owner: dict[int | None, str] = {}  # each track reaches into exactly one overlapping zone
         covered: set[str] = set()
@@ -899,6 +902,7 @@ class MotionInteractionDetector:
                 ex, ey = HAND_EDGE_PX / frame.width, HAND_EDGE_PX / frame.height
                 near_in = hand is not None and x0 - ex <= hand[0] <= x1 + ex and y0 - ey <= hand[1] <= y1 + ey
                 r.inside += int(near_in)
+                r.pose_inside += int(near_in and lead.track_id in self.pose_hands)
                 if near_in and hand is not None:
                     r.hand_lo = (min(r.hand_lo[0], hand[0]), min(r.hand_lo[1], hand[1]))
                     r.hand_hi = (max(r.hand_hi[0], hand[0]), max(r.hand_hi[1], hand[1]))
@@ -937,10 +941,16 @@ class MotionInteractionDetector:
                         and r.inside >= self.clock.n(HAND_INSIDE_MIN)
                     )
                     long = self.hands is not None and r.moved >= self.clock.n(HAND_MOVED_LONG)
-                    if strict or still or relaxed or long:  # a long one is weak: an item change must vouch
+                    posed = bool(self.cfg.still_pose_frames) and r.pose_inside >= self.clock.n(
+                        self.cfg.still_pose_frames
+                    )  # a confident wrist held in the zone is a touch where nothing moves
+                    if strict or still or posed or relaxed or long:  # a long one is weak: a change vouches
                         out.append(
                             self._event(
-                                z, r, weak=not (strict or still), touch_only=not (strict or relaxed or long)
+                                z,
+                                r,
+                                weak=not (strict or still or posed),
+                                touch_only=not (strict or relaxed or long),
                             )
                         )
                     self.reach[z.id] = _Reach()
@@ -983,6 +993,8 @@ class MotionInteractionDetector:
             for z in self.zones
             if (r := self.reach[z.id]).moved >= self.clock.n(self.cfg.enter_frames)
             and r.inside >= self.clock.n(self.cfg.enter_frames)
+            or bool(self.cfg.still_pose_frames)
+            and r.pose_inside >= self.clock.n(self.cfg.still_pose_frames)
         ]
         self.reach = {z.id: _Reach() for z in self.zones}
         return out

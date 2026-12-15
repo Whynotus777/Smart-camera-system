@@ -3,6 +3,10 @@ and events."""
 
 from __future__ import annotations
 
+import json
+import logging
+from types import SimpleNamespace
+
 import numpy as np
 from site_helpers import H, W, ref
 
@@ -143,3 +147,77 @@ def test_the_wrist_path_adds_little_per_frame_over_the_pose_model_itself(cfg, tm
     with capsys.disabled():
         print(f"wrist path overhead: {ms:.3f} ms per frame (stub pose model)")
     assert ms < 5
+
+
+def shadow_service(cfg, tmp_path, estimator):  # noqa: ANN001, ANN201
+    on = cfg.model_copy(update={"interaction": cfg.interaction.model_copy(update={"shadow_wrists": True})})
+    return LiveService(on, FakeDetector(), tracker_factory(on), estimator, EventLog(tmp_path / "s.sqlite"))  # type: ignore[arg-type]
+
+
+def emitted(svc: LiveService, t0: float, t1: float) -> list[str]:
+    img = np.zeros((4, 4, 3), np.uint8)
+    out: list[str] = []
+    for i in range(int((t1 - t0) * 15)):
+        r = ref(t0 + i / 15, seq=i)
+        if svc.due(r):
+            out += [e.event_id for e in svc.step([(r, img)])]
+    return out
+
+
+def test_shadow_is_off_by_default_and_runs_the_pose_model_only_when_asked(cfg, tmp_path):
+    plain, est = service(cfg, EventLog(tmp_path / "e.sqlite"))
+    assert plain.cams["cam01"].shadow is None
+    emitted(plain, 0.0, 2.5)
+    shadowed = shadow_service(cfg, tmp_path, est2 := FakeEstimator())
+    assert shadowed.cams["cam01"].shadow is not None
+    emitted(shadowed, 0.0, 2.5)
+    assert est2.calls
+
+
+def stored(svc: LiveService) -> list[tuple]:
+    svc.detector = FakeDetector((0.9, 2.1))
+    feed(svc, 0.0, 4.0)
+    svc.flush()
+    return svc.log.db.execute("SELECT type, zone_id, ts FROM events ORDER BY ts, type").fetchall()
+
+
+def test_shadow_never_changes_what_production_emits(cfg, tmp_path):
+    base, _ = service(cfg, EventLog(tmp_path / "e.sqlite"))
+    want = stored(base)
+    assert want
+    assert stored(shadow_service(cfg, tmp_path, FakeEstimator())) == want
+
+
+def test_a_failing_shadow_switches_itself_off_and_production_carries_on(cfg, tmp_path, caplog, monkeypatch):
+    base, _ = service(cfg, EventLog(tmp_path / "e.sqlite"))
+    svc = shadow_service(cfg, tmp_path, FakeEstimator())
+
+    def boom(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise RuntimeError("shadow bug")
+
+    monkeypatch.setattr(svc.cams["cam01"].shadow, "update", boom)
+    with caplog.at_level(logging.WARNING):
+        assert stored(svc) == stored(base)
+    assert svc.cams["cam01"].shadow is None and "switched off" in caplog.text
+
+
+def test_a_failing_pose_model_leaves_the_shadow_running_as_the_motion_path(cfg, tmp_path):
+    svc = shadow_service(cfg, tmp_path, RaisingEstimator())
+    st = svc.cams["cam01"]
+    assert svc._wrists([(st, ref(1.0), np.zeros((4, 4, 3), np.uint8), [])]) == [None]
+    assert st.shadow is not None
+
+
+def test_shadow_lines_carry_only_anonymous_ids_and_times(cfg, tmp_path, caplog):
+    ev = SimpleNamespace(camera_id="cam01", zone_id="s1", track_id=7, ts=1.5, data={"t_end": 2.0})
+    st = shadow_service(cfg, tmp_path, FakeEstimator()).cams["cam01"]
+    st.shadow = SimpleNamespace(update=lambda *_a: [ev])
+    with caplog.at_level(logging.INFO):
+        LiveService._shadow(st, ref(1.5), None, [], None, [ev])
+    lines = [
+        json.loads(r.getMessage().split(" ", 1)[1])
+        for r in caplog.records
+        if r.getMessage().startswith("shadow ")
+    ]
+    assert {line["stream"] for line in lines} == {"production", "pose_wrist"}
+    assert all(set(line) == {"stream", "camera", "zone", "track", "ts", "t_end"} for line in lines)
