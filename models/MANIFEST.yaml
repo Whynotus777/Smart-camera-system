@@ -4,7 +4,7 @@
 # Keys: id → {task, license, use, source, recipe, engines: [{gpu, trt, sha256, ...}]}
 
 yunet-face:
-  task: store clip face blur (detection only: boxes, no landmarks kept, no identity)
+  task: "store clip face blur (detection only: boxes, no landmarks kept, no identity)"
   license: MIT (github.com/opencv/opencv_zoo, models/face_detection_yunet; YuNet by Wu et al.)
   use: prod
   source:
