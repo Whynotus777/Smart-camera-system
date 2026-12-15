@@ -87,3 +87,18 @@ mask and person-present negatives gave 0.61, 0.60 and 0.59 with train accuracy 0
 while losing at most one yes. The labels mark the whole episode (including holding an item at the shelf) and carry no bay, so
 the classifier learns "a person is at the shelf", which is true of every never_cleared event. Hand or wrist boxes on MERL frames
 are the missing training signal.
+
+### Hand-box contact classifier (round 97)
+
+Training signal: eval/labels/hand_boxes_v1.jsonl, 192 48 px boxes on 12 MERL training videos (1_1, 2_1, 3_1, 5_1, 6_1, 7_1, 9_1, 10_1, 11_1, 14_1, 15_1, 16_1; no event video), RTMPose wrist proposals judged by eye on numbered tile sheets: 148 hand, 44 not_hand. Boxes were confirmed or rejected, not moved.
+Classifier (eval/hand_contact.py): HOG on the 48 px window, linear SVM. Negatives are the 44 rejected boxes plus 2 random windows per person box per labelled frame far from any wrist (532 windows: 148 hand, 384 not).
+Train accuracy 0.77; held-out-video accuracy (4 folds of 3 videos) 0.71, 0.74, 0.66, 0.65, mean 0.69.
+Event signal: the best hand score over a 24 px grid inside the event zone and inside a person box, over the event frames +-0.4 s. On the 81 labelled never_cleared events (53 yes, 17 no, 11 unclear), AUC of no-below-yes and the best cut losing at most 1 yes:
+
+| score | AUC | cut that loses <= 1 yes | no removed | yes lost |
+|---|---|---|---|---|
+| max over frames | 0.45 | < -0.099 | 0 of 17 | 0 of 53 |
+| mean over frames | 0.46 | < -5.176 | 1 of 17 | 0 of 53 |
+| share of frames above 0 | 0.56 | < 0.409 | 3 of 17 | 1 of 53 |
+
+Nothing separates; the detector is too weak at 0.69 held-out accuracy (192 boxes, one labeller) and a hand in the zone is equally present on no events, where the shopper holds the item at the shelf face. Not wired into emit_never_cleared.
