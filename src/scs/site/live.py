@@ -178,6 +178,11 @@ class LiveService:
             logger.warning("shadow path failed, switched off for %s", ref.camera_id, exc_info=True)
             st.shadow = None
             return
+        LiveService._log_shadow(production, shadow)
+
+    @staticmethod
+    def _log_shadow(production: Sequence[Event], shadow: Sequence[Event]) -> None:
+        """One json line per reach event, labelled with the stream it came from."""
         for stream, events in (("production", production), ("pose_wrist", shadow)):
             for e in events:
                 line = {"stream": stream, "camera": e.camera_id, "zone": e.zone_id, "track": e.track_id}
@@ -249,6 +254,12 @@ class LiveService:
     def _closing(st: CameraState) -> list[Event]:
         """Reconnect or shutdown: every open reach and dwell closes; reaches cut short have no after-view."""
         reaches = (st.shelf.flush() if st.shelf else []) + (st.motion.flush() if st.motion else [])
+        if st.shadow is not None:
+            try:
+                LiveService._log_shadow(reaches, st.shadow.flush())
+            except Exception:  # noqa: BLE001 (a shadow fault must never reach production)
+                logger.warning("shadow flush failed, switched off for %s", st.cam.camera_id, exc_info=True)
+                st.shadow = None
         return st.change.flush(reaches) + st.dwell.flush()
 
     def _take_unresolved(self, camera: str, st: CameraState) -> None:

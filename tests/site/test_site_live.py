@@ -221,3 +221,12 @@ def test_shadow_lines_carry_only_anonymous_ids_and_times(cfg, tmp_path, caplog):
     ]
     assert {line["stream"] for line in lines} == {"production", "pose_wrist"}
     assert all(set(line) == {"stream", "camera", "zone", "track", "ts", "t_end"} for line in lines)
+
+
+def test_closing_a_camera_logs_the_shadow_reaches_still_open(cfg, tmp_path, caplog):
+    ev = SimpleNamespace(camera_id="cam01", zone_id="s1", track_id=7, ts=1.5, data={"t_end": 2.0})
+    st = shadow_service(cfg, tmp_path, FakeEstimator()).cams["cam01"]
+    st.shadow = SimpleNamespace(flush=lambda: [ev])
+    with caplog.at_level(logging.INFO):
+        LiveService._closing(st)
+    assert '"stream": "pose_wrist"' in caplog.text and st.shadow is not None
