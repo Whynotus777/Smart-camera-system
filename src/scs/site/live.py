@@ -93,11 +93,24 @@ class LiveService:
             LivePoseSmoother() if pose_on else None,
             ShelfInteractionDetector(cam.camera_id, zones, ic, epoch) if pose_on else None,
             None if pose_on else MotionInteractionDetector(cam.camera_id, zones, ic, epoch),
-            ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version, pool=self.shelf_pool),
+            ShelfChange(
+                self.cfg.site_id,
+                cam.camera_id,
+                zones,
+                cam.zones_version,
+                pool=self.shelf_pool,
+                emit_never_cleared=ic.emit_never_cleared,
+            ),
             ZoneDwell(cam.camera_id, zones, epoch),
             wrists=posed and ic.pose_wrists,
             shadow=MotionInteractionDetector(cam.camera_id, zones, ic, epoch) if shadowed else None,
-            shadow_change=ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version)
+            shadow_change=ShelfChange(
+                self.cfg.site_id,
+                cam.camera_id,
+                zones,
+                cam.zones_version,
+                emit_never_cleared=ic.emit_never_cleared,
+            )
             if shadowed
             else None,
             merge=HeldMerge(ic.shadow_merge_held_s, zones)

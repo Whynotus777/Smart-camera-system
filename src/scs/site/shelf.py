@@ -388,6 +388,7 @@ class ShelfChange:
     )  # a busy zone's crops
     windows: dict[str, list[tuple[float, float, str]]] = field(default_factory=dict)  # (start, end, reach)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
+    emit_never_cleared: bool = False  # a reach whose zone never cleared goes out unclassified, not dropped
     running: list[Future[Event]] = field(default_factory=list)
     jobs: dict[Any, Event] = field(default_factory=dict)  # the reach each running future classifies
     clock: FrameClock = field(default_factory=FrameClock)
@@ -483,7 +484,9 @@ class ShelfChange:
             p.quiet = 0 if zid in busy and p.after is None else p.quiet + 1
             p.waited += zid in busy and p.after is None
             if p.waited > max_wait:
-                self.drop(zid, "never_cleared")
+                self.drop(zid, "never_cleared_emitted" if self.emit_never_cleared else "never_cleared")
+                if self.emit_never_cleared:
+                    out.append(self._unclassified(p.event, "never_cleared"))
                 if not any(q is not p and q.event.zone_id == zid for q in self.pending):
                     self.before.pop(zid, None)
                 continue
@@ -587,6 +590,13 @@ class ShelfChange:
             zone_id=reach.zone_id if reach else None,
             source=SHELF_SOURCE,
             data={"state": "classification_failed", "reason": type(exc).__name__},
+        )
+
+    @staticmethod
+    def _unclassified(e: Event, why: str) -> Event:
+        """The reach as it was seen, with no action guessed and the reason it was never classified."""
+        return e.model_copy(
+            update={"data": {**e.data, "action": None, "shelf_event": None, "unclassified": why}}
         )
 
     def flush(self, reaches: Sequence[Event] = ()) -> list[Event]:

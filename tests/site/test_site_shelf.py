@@ -294,6 +294,24 @@ def test_a_reach_waits_for_the_zone_to_clear_of_people_and_is_dropped_if_it_neve
         assert change.dropped == ({(z.id, "never_cleared"): 1} if expect == 0 else {})
 
 
+def test_a_reach_whose_zone_never_clears_goes_out_unclassified_when_asked() -> None:
+    z = ZONES[0]
+    img = np.full((360, 640, 3), 228, np.uint8)
+    change = ShelfChange("store-x", "cam", ZONES, emit_never_cleared=True)
+    for _ in range(6):
+        change.update(img, set(), [])
+    change.update(img, {z.id}, [reach_event(z.id)])
+    out = []
+    for _ in range(MAX_WAIT + 10):
+        out += change.update(img, set(), [], occluded={z.id})
+    for _ in range(6):
+        out += change.update(img, set(), [])
+    (e,) = out
+    assert e.zone_id == z.id and e.data["action"] is None and e.data["shelf_event"] is None
+    assert e.data["unclassified"] == "never_cleared"
+    assert change.dropped == {(z.id, "never_cleared_emitted"): 1}, "counted apart from the dropped ones"
+
+
 def test_a_reach_with_no_clean_view_from_before_it_is_dropped_not_guessed() -> None:
     z = ZONES[0]
     img = np.full((360, 640, 3), 228, np.uint8)
