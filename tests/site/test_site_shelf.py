@@ -312,6 +312,26 @@ def test_a_reach_whose_zone_never_clears_goes_out_unclassified_when_asked() -> N
     assert change.dropped == {(z.id, "never_cleared_emitted"): 1}, "counted apart from the dropped ones"
 
 
+def test_the_never_cleared_observer_sees_the_dropped_reach_and_changes_nothing_emitted() -> None:
+    z = ZONES[0]
+    img = np.full((360, 640, 3), 228, np.uint8)
+    seen: list[tuple[str, int]] = []
+
+    def run(observer) -> tuple[list, dict]:
+        change = ShelfChange("store-x", "cam", ZONES, on_never_cleared=observer)
+        for _ in range(6):
+            change.update(img, set(), [])
+        change.update(img, {z.id}, [reach_event(z.id)])
+        out = []
+        for _ in range(MAX_WAIT + 10):
+            out += change.update(img, set(), [], occluded={z.id})
+        return out, change.dropped
+
+    base = run(None)
+    watched = run(lambda e, frame, people, zone, crops: seen.append((e.event_id, frame.shape[0])))
+    assert seen == [("e1", 360)] and watched == base == ([], {(z.id, "never_cleared"): 1})
+
+
 def test_a_reach_with_no_clean_view_from_before_it_is_dropped_not_guessed() -> None:
     z = ZONES[0]
     img = np.full((360, 640, 3), 228, np.uint8)

@@ -21,6 +21,7 @@ import os
 import secrets
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ from scs.perception.base import Detector, Tracker
 from scs.perception.pose import TopDownPoseEstimator
 from scs.perception.pose_gate import gate_tracks
 from scs.perception.pose_smooth import LivePoseSmoother
+from scs.site.candidates import CandidateQueue, median_wrist_speed
 from scs.site.config import StoreCamera, StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.interaction import ShelfInteractionDetector, ZoneDwell
@@ -60,6 +62,9 @@ class CameraState:
     epoch: int = -1
     next_ts: float = -math.inf
     counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(COUNTERS, 0))
+    wrist_log: deque[tuple[float, dict[int, tuple[float, float] | None]]] = field(
+        default_factory=lambda: deque(maxlen=900)
+    )  # (ts, wrists) of the shadow path, for the labelling queue's wrist speed
 
 
 class LiveService:
@@ -86,6 +91,7 @@ class LiveService:
         posed = cam.pose and self.estimator is not None
         pose_on = posed and not ic.pose_wrists  # no pose, or only for the wrist: box + motion
         shadowed = ic.shadow_wrists and self.estimator is not None and not ic.pose_wrists
+        wrist_log: deque[tuple[float, dict[int, tuple[float, float] | None]]] = deque(maxlen=900)
         return CameraState(
             cam,
             1.0 / self.cfg.profile(cam).main_stream.fps,
@@ -100,6 +106,7 @@ class LiveService:
                 cam.zones_version,
                 pool=self.shelf_pool,
                 emit_never_cleared=ic.emit_never_cleared,
+                on_never_cleared=self._candidates(cam, wrist_log),
             ),
             ZoneDwell(cam.camera_id, zones, epoch),
             wrists=posed and ic.pose_wrists,
@@ -116,7 +123,22 @@ class LiveService:
             merge=HeldMerge(ic.shadow_merge_held_s, zones)
             if shadowed and ic.shadow_merge_held_s > 0
             else None,
+            wrist_log=wrist_log,
         )
+
+    def _candidates(self, cam: StoreCamera, wrist_log: Any) -> Callable[..., None] | None:
+        """Queues each never_cleared reach for labelling (features, blurred thumbnail); None when off."""
+        if not self.cfg.interaction.queue_never_cleared:
+            return None
+        root = self.cfg.store_dir / "labelling" / "never_cleared" / cam.camera_id
+        queue = CandidateQueue(root, self.cfg.privacy.blur_faces_on_export)
+
+        def offer(e: Event, img: Any, people: Any, zone: Any, crops: Any) -> None:
+            end = float(e.data.get("t_end", e.ts))
+            speed = None if e.track_id is None else median_wrist_speed(wrist_log, e.track_id, e.ts, end)
+            queue.add(e, img, people, zone, crops, speed)
+
+        return offer
 
     def due(self, ref: FrameRef) -> bool:
         """Should this frame be analysed? Handles reconnects (new epoch) and the detect-rate throttle."""
@@ -195,6 +217,8 @@ class LiveService:
         failure switches it off for the camera."""
         if st.shadow is None or st.shadow_change is None:
             return
+        if wrists is not None:
+            st.wrist_log.append((ref.ts, wrists))
         try:
             shadow = st.shadow.update(ref, img, tracks, wrists)
             shadow_typed = st.shadow_change.update(

@@ -1,4 +1,4 @@
-"""Totals a main-gate run's cell logs as the gate number is quoted: true and false positives over all cells."""
+"""Totals a main-gate run's cell logs as quoted: true and false positives over all cells."""
 
 from __future__ import annotations
 

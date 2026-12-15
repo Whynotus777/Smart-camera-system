@@ -7,6 +7,8 @@
 #   scripts/orin_selfcheck.sh --dry-run
 #
 # Models and the benchmark JSON go under SCS_MODELS_DIR (default /srv/scs/models). Exit 1 if any step fails.
+# SCS_POSE_BACKEND (default auto) picks the pose-bench backend; tests/site/test_orin_selfcheck.py drives the budget step
+# with a CPU stand-in engine through it.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -85,7 +87,7 @@ else
   fi
   cfg=/opt/scs/configs/stores/store-zero.yaml; ((HOST)) && cfg=$REPO/configs/stores/store-zero.yaml
   mkdir -p "$MODELS"
-  b=$(run -m scs.site.pose_bench --config "$cfg" --cameras 4 --iters 50 --out "$MODELS/pose_bench.json" \
+  b=$(run -m scs.site.pose_bench --config "$cfg" --backend "${SCS_POSE_BACKEND:-auto}" --cameras 4 --iters 50 --out "$MODELS/pose_bench.json" \
     --fleet-cameras "${SCS_FLEET_CAMERAS:-12}" --fleet-people "${SCS_FLEET_PEOPLE:-2}" --fps "${SCS_FPS:-10}" \
     --share "${SCS_POSE_SHARE:-0.3}" 2>&1); rc=$?
   pb=$(grep -a '^pose_bench ' <<<"$b" | cut -c12-)

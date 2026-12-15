@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -389,6 +389,9 @@ class ShelfChange:
     windows: dict[str, list[tuple[float, float, str]]] = field(default_factory=dict)  # (start, end, reach)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
     emit_never_cleared: bool = False  # a reach whose zone never cleared goes out unclassified, not dropped
+    on_never_cleared: Callable[..., None] | None = (
+        None  # sees each such reach (event, frame, people, zone, crops)
+    )
     running: list[Future[Event]] = field(default_factory=list)
     jobs: dict[Any, Event] = field(default_factory=dict)  # the reach each running future classifies
     clock: FrameClock = field(default_factory=FrameClock)
@@ -485,6 +488,7 @@ class ShelfChange:
             p.waited += zid in busy and p.after is None
             if p.waited > max_wait:
                 self.drop(zid, "never_cleared_emitted" if self.emit_never_cleared else "never_cleared")
+                self._offer(p.event, img, people, by_id[zid])
                 if self.emit_never_cleared:
                     out.append(self._unclassified(p.event, "never_cleared"))
                 if not any(q is not p and q.event.zone_id == zid for q in self.pending):
@@ -523,6 +527,18 @@ class ShelfChange:
         out += [e for f in self.running if f.done() for e in self._settled(f)]
         self.running = [f for f in self.running if not f.done()]
         return out
+
+    def _offer(
+        self, e: Event, img: np.ndarray, people: Sequence[tuple[float, float, float, float]], z: StoreZone
+    ) -> None:
+        """Hands a never_cleared reach to the observer, read-only; a fault switches only the observer off."""
+        if self.on_never_cleared is None:
+            return
+        try:
+            self.on_never_cleared(e, img, people, z, [c for _, c, _ in self.trail.get(z.id, ())])
+        except Exception:  # noqa: BLE001 (an observer fault must never reach production)
+            logger.warning("never_cleared observer failed, switched off", exc_info=True)
+            self.on_never_cleared = None
 
     def drop(self, zone: str, reason: str) -> None:
         self.dropped[(zone, reason)] = self.dropped.get((zone, reason), 0) + 1
