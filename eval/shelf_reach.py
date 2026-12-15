@@ -1,6 +1,6 @@
 """Scores the shelf-reach pipeline on any labelled overhead video set with the hand taken from the motion
 proxy (off), the pose wrist (on) or the wrist with the proxy as fallback (hybrid): reach events against
-merged label episodes. Videos, labels and zone come from a YAML config (python -m eval.shelf_reach CONFIG.yaml);
+merged label episodes. Videos, labels and zone come from a YAML config (python -m eval.shelf_reach CFG);
 boxes and body keypoints are cached per video, never face points, and data and caches stay out of git."""
 
 from __future__ import annotations
