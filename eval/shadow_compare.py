@@ -13,6 +13,7 @@ from typing import Any
 
 Event = dict[str, Any]  # {"stream", "kind", "camera", "zone", "track", "ts", "t_end"[, "action"]} as logged
 Streams = dict[str, list[Event]]
+_NO_PAIR = 1e9  # cost of a pair that may not agree, far above any real total
 
 
 def parse(lines: Iterable[str]) -> dict[str, Streams]:
@@ -33,12 +34,100 @@ def bay(zone: str) -> tuple[str, int | None]:
     return (m[1], int(m[2])) if m else (zone, None)
 
 
-def near(a: str, b: str, bays: int | None) -> bool:
-    """Same zone, or (bays > 0) the same name within that many bay numbers, or (None) any zone."""
-    if bays is None or a == b:
-        return True
+def zone_gap(a: str, b: str) -> int:
+    """0 for the same zone, the bay numbers' difference within one name, otherwise 99."""
     (name_a, n_a), (name_b, n_b) = bay(a), bay(b)
-    return n_a is not None and n_b is not None and name_a == name_b and abs(n_a - n_b) <= bays
+    if a == b:
+        return 0
+    return abs(n_a - n_b) if n_a is not None and n_b is not None and name_a == name_b else 99
+
+
+def assign(cost: list[list[float]]) -> list[int]:
+    """Hungarian method: the column each row takes, at least total cost; needs no more rows than columns."""
+    n, m = len(cost), len(cost[0])
+    u, v, way, col = [0.0] * (n + 1), [0.0] * (m + 1), [0] * (m + 1), [0] * (m + 1)  # col: row in column j
+    for i in range(1, n + 1):
+        col[0], j0 = i, 0
+        low, used = [float("inf")] * (m + 1), [False] * (m + 1)
+        while col[j0]:
+            used[j0], i0, delta, j1 = True, col[j0], float("inf"), 0
+            for j in range(1, m + 1):
+                if not used[j]:
+                    cur = cost[i0 - 1][j - 1] - u[i0] - v[j]
+                    if cur < low[j]:
+                        low[j], way[j] = cur, j0
+                    if low[j] < delta:
+                        delta, j1 = low[j], j
+            for j in range(m + 1):
+                if used[j]:
+                    u[col[j]] += delta
+                    v[j] -= delta
+                else:
+                    low[j] -= delta
+            j0 = j1
+        while j0:
+            col[j0] = col[way[j0]]
+            j0 = way[j0]
+    out = [0] * n
+    for j in range(1, m + 1):
+        if col[j]:
+            out[col[j] - 1] = j - 1
+    return out
+
+
+def match(
+    production: Sequence[Event],
+    shadow: Sequence[Event],
+    slack: float,
+    bays: int | None = 0,
+    same_action: bool = True,
+) -> tuple[list[tuple[Event, Event]], list[Event], list[Event]]:
+    """(agreed pairs, only production, only shadow). Events pair one-to-one on the same camera when they
+    overlap within slack seconds, lie within bays bays (None: any zone) and (same_action) share their action.
+    The pairing agrees on as many as possible, then at the least zone distance and time apart."""
+    reach = float("inf") if bays is None else bays
+    edges: dict[tuple[int, int], float] = {}
+    for i, p in enumerate(production):
+        for j, s in enumerate(shadow):
+            apart = zone_gap(p["zone"], s["zone"])
+            if (
+                s["camera"] == p["camera"]
+                and apart <= reach
+                and (not same_action or s.get("action") == p.get("action"))
+                and s["ts"] <= p["t_end"] + slack
+                and s["t_end"] >= p["ts"] - slack
+            ):
+                edges[i, j] = 10 * apart + abs(s["ts"] - p["ts"])
+    parent = list(range(len(production) + len(shadow)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, j in edges:
+        parent[find(i)] = find(len(production) + j)
+    groups: dict[int, tuple[set[int], set[int]]] = {}
+    for i, j in edges:
+        ps, ss = groups.setdefault(find(i), (set(), set()))
+        ps.add(i)
+        ss.add(j)
+    pairs: list[tuple[int, int]] = []
+    for ps, ss in groups.values():  # events that can pair at all form small independent groups
+        rows, cols = sorted(ps), sorted(ss)
+        flip = len(rows) > len(cols)
+        a, b = (cols, rows) if flip else (rows, cols)
+        grid = [[edges.get((y, x) if flip else (x, y), _NO_PAIR) for y in b] for x in a]
+        for k, c in enumerate(assign(grid)):
+            if grid[k][c] < _NO_PAIR:
+                pairs.append((b[c], a[k]) if flip else (a[k], b[c]))
+    taken_p, taken_s = {i for i, _ in pairs}, {j for _, j in pairs}
+    return (
+        [(production[i], shadow[j]) for i, j in sorted(pairs)],
+        [e for i, e in enumerate(production) if i not in taken_p],
+        [e for j, e in enumerate(shadow) if j not in taken_s],
+    )
 
 
 def pair(
@@ -48,29 +137,9 @@ def pair(
     bays: int | None = 0,
     same_action: bool = True,
 ) -> tuple[int, int, int]:
-    """(agreed, only production, only shadow): one-to-one, on the same camera, overlapping within slack
-    seconds, and (same_action) with the same action. bays=0 wants the same zone, bays=n a zone within n
-    bays, None any zone; closer zones are matched first, so a looser rule never agrees on fewer."""
-    free = list(shadow)
-    todo = list(production)
-    for reach in [0, *range(1, bays + 1)] if bays else [0] if bays == 0 else [0, 1, None]:
-        for p in list(todo):
-            hit = next(
-                (
-                    s
-                    for s in free
-                    if s["camera"] == p["camera"]
-                    and near(p["zone"], s["zone"], reach)
-                    and (not same_action or s.get("action") == p.get("action"))
-                    and s["ts"] <= p["t_end"] + slack
-                    and s["t_end"] >= p["ts"] - slack
-                ),
-                None,
-            )
-            if hit is not None:
-                free.remove(hit)
-                todo.remove(p)
-    return len(production) - len(todo), len(todo), len(free)
+    """(agreed, only production, only shadow) of match."""
+    agreed, only_p, only_s = match(production, shadow, slack, bays, same_action)
+    return len(agreed), len(only_p), len(only_s)
 
 
 def table(rows: list[tuple[str, tuple[int, int, int]]]) -> list[str]:

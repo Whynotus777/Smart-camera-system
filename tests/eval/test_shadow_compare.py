@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import random
+from itertools import permutations
 from pathlib import Path
 
 from eval import shadow_compare as sc
@@ -52,12 +54,28 @@ def test_parse_splits_kinds_and_streams_in_time_order_and_a_line_without_kind_is
     assert [e["action"] for e in got["typed"]["production"]] == ["touch"]
 
 
-def test_bay_tolerance_reads_the_trailing_number_and_only_within_the_same_name() -> None:
+def test_zone_gap_reads_the_trailing_number_and_only_within_the_same_name() -> None:
     assert sc.bay("shelf_12") == ("shelf_", 12) and sc.bay("entrance") == ("entrance", None)
-    assert sc.near("bay1", "bay1", 0) and not sc.near("bay1", "bay2", 0)
-    assert sc.near("bay1", "bay2", 1) and not sc.near("bay1", "bay3", 1) and sc.near("bay1", "bay3", 2)
-    assert not sc.near("bay1", "aisle2", 1) and not sc.near("entrance", "exit", 1)
-    assert sc.near("entrance", "exit", None)
+    assert sc.zone_gap("bay1", "bay1") == 0 and sc.zone_gap("bay1", "bay3") == 2
+    assert sc.zone_gap("bay1", "aisle2") == 99 and sc.zone_gap("entrance", "exit") == 99
+
+
+def test_assign_finds_the_least_total_cost_even_when_the_cheapest_cell_is_a_trap() -> None:
+    assert sc.assign([[1, 2], [1, 9]]) == [1, 0], "row 0 gives up its cheapest cell so row 1 can have its own"
+    assert sc.assign([[4, 1, 2], [2, 0, 5]]) == [2, 1]
+    assert sc.assign([[7]]) == [0]
+
+
+def test_assign_matches_brute_force_on_random_matrices() -> None:
+    rng = random.Random(7)  # noqa: S311
+    for _ in range(40):
+        n = rng.randint(1, 4)
+        m = n + rng.randint(0, 2)
+        grid = [[rng.randint(0, 9) for _ in range(m)] for _ in range(n)]
+        best = min(
+            sum(grid[i][c] for i, c in enumerate(cols)) for cols in permutations(range(len(grid[0])), n)
+        )
+        assert sum(grid[i][c] for i, c in enumerate(sc.assign(grid))) == best
 
 
 def test_each_looser_rule_agrees_on_at_least_as_many_and_every_event_is_counted_once() -> None:
@@ -68,15 +86,24 @@ def test_each_looser_rule_agrees_on_at_least_as_many_and_every_event_is_counted_
         assert agreed + only_p == 4 and agreed + only_s == 4
 
 
-def test_pairing_is_one_to_one_within_slack_and_prefers_the_closest_zone() -> None:
+def test_pairing_is_one_to_one_within_slack_and_optimal_where_greedy_closest_first_is_not() -> None:
     one = [event("production", "z", 1.0, 2.0)] * 2
     two = [event("pose_wrist", "z", 1.0, 2.0)]
     assert sc.pair(one, two, 0.5) == (1, 1, 0), "one shadow event cannot agree with two production ones"
     prod = [event("production", "bay2", 1.0, 2.0), event("production", "bay3", 1.0, 2.0)]
     shadow = [event("pose_wrist", "bay3", 1.0, 2.0), event("pose_wrist", "bay4", 1.0, 2.0)]
-    assert sc.pair(prod, shadow, 0.1, 1) == (1, 1, 1), "bay3 takes bay3 first, so bay2 and bay4 stay apart"
+    assert sc.pair(prod, shadow, 0.1, 1) == (2, 0, 0), "bay2-bay3 and bay3-bay4 beats taking bay3-bay3 first"
+    agreed, _, _ = sc.match(prod, shadow, 0.1, 1)
+    assert [(p["zone"], s["zone"]) for p, s in agreed] == [("bay2", "bay3"), ("bay3", "bay4")]
     assert sc.pair(prod, shadow[:1], 0.1, 0) == (1, 1, 0)
     assert sc.pair(prod, shadow, 5.0) == (1, 1, 1), "a wider slack does not change which zones may agree"
+
+
+def test_among_equal_counts_the_closer_zone_and_time_win() -> None:
+    prod = [event("production", "bay2", 1.0, 1.0)]
+    shadow = [event("pose_wrist", "bay3", 1.0, 1.0), event("pose_wrist", "bay2", 1.2, 1.2)]
+    agreed, _, only_s = sc.match(prod, shadow, 0.5, 1)
+    assert agreed[0][1]["zone"] == "bay2" and only_s[0]["zone"] == "bay3"
 
 
 def test_typed_events_must_share_the_action_unless_it_is_ignored() -> None:
