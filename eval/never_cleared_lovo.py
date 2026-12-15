@@ -1,4 +1,4 @@
-"""Leave-one-video-out check of a low-peak-motion-and-long-event suppressor on labelled never_cleared events."""
+"""Leave-one-video-out check of a low-peak-motion, long-event suppressor on labelled never_cleared events."""
 
 from __future__ import annotations
 

@@ -102,3 +102,29 @@ Event signal: the best hand score over a 24 px grid inside the event zone and in
 | share of frames above 0 | 0.56 | < 0.409 | 3 of 17 | 1 of 53 |
 
 Nothing separates; the detector is too weak at 0.69 held-out accuracy (192 boxes, one labeller) and a hand in the zone is equally present on no events, where the shopper holds the item at the shelf face. Not wired into emit_never_cleared.
+
+### Wrist-trajectory features, held-out by video (round 98)
+
+Correction first: the local wrist features used in rounds 92-96 (feat92*.py, sup94.py: wrist approach, nearest-wrist distance, "no confident wrist in the zone") read cached keypoint indices 9 and 10. The cache holds COCO 5..16, so the wrists are indices 4 and 5 (elbows 2 and 3) and 9 and 10 were a knee and an ankle. Production code is unaffected (it builds poses with the right layout, and hand_beyond already used 4 and 5). Everything wrist-based below is recomputed with the right indices (eval/never_cleared_traj.py).
+
+Per event, over the event frames +-0.4 s, the wrist nearest the zone each frame (confidence >= 0.3, 0.2 s steps): distance-to-zone curve (dmin, dmean), share of frames and longest run inside the zone (inside, dwell_s), approach and retreat depth (first and last third median minus the minimum) and their minimum (valley), median and max wrist speed (frame heights per second), reach (wrist distance from the body-box centre over box width), number of wrist frames. 80 of 81 events have a confident wrist.
+AUC is P(no scores below yes), 0.5 is chance, below 0.5 means no events score higher. The cut columns are leave-one-video-out: direction and cut fitted without the video, at most 1 yes lost in training, counts pooled over the held-out videos (17 no, 53 yes).
+
+| feature | AUC | no removed (of 17) | yes lost (of 53) |
+|---|---|---|---|
+| dmin | 0.49 | 0 | 3 |
+| dmean | 0.44 | 0 | 2 |
+| inside | 0.52 | 0 | 0 |
+| dwell_s | 0.46 | 0 | 2 |
+| approach | 0.53 | 1 | 2 |
+| retreat | 0.40 | 0 | 1 |
+| valley | 0.49 | 0 | 0 |
+| vmed | 0.75 | 0 | 2 |
+| vmax | 0.59 | 0 | 2 |
+| reach | 0.58 | 0 | 0 |
+| n_wrist | 0.30 | 0 | 3 |
+
+All eleven features together in a leave-one-video-out logistic regression: AUC 0.67, and no cut on its held-out scores removes a no event while losing at most 1 yes.
+The only feature with a visible gap is median wrist speed (AUC 0.75, medians yes 0.052 and no 0.023): real reaches move the wrist faster. But the slowest events include yes events below the slowest no events, so no cut that loses at most 1 yes removes any no event, in or out of sample. The best in-sample pair (vmax > 0.22 and n_wrist > 17, 6 of 17 no for 1 of 53 yes) came out of a search over about 10 000 cut pairs on 17 no events and is not checked out of sample.
+The Round 92 rejection of the stationary-body rule stands with the right indices: no wrist inside the zone for the whole event is true of 17 of 53 yes and 5 of 17 no (and 6 of 11 unclear).
+Nothing is wired into emit_never_cleared.
