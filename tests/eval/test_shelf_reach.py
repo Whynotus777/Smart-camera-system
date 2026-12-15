@@ -80,8 +80,8 @@ def test_replay_off_and_on_run_on_cached_rows() -> None:
         frames.append(img)
         rows.append({"k": k, "w": W, "h": H, "ids": [1], "boxes": [[120.0, 40.0, 200.0, 230.0]], "kps": {}})
     zs = sr.zones(cfg)
-    off = sr.replay(rows, lambda k: frames[k], zs, FPS, on=False)
-    on = sr.replay(rows, lambda k: frames[k], zs, FPS, on=True)
+    got = sr.replay(rows, lambda k: frames[k], zs, FPS)
+    off, on = got["off"], got["on"]
     assert off, "the box+motion path must see a block entering the zone"
     assert sr.score(off, [(0.6, 1.4)], 0.5)["found"] == 1
     assert on == off, "with no pose wrists the ON path falls back to the OFF behaviour"
@@ -109,9 +109,19 @@ def test_on_path_takes_the_hand_from_the_pose_wrist(wrist: tuple[float, float], 
     cfg = sr.Config(Path("."), Path("."), Path("."), ["a"], y=(0.0, 0.4), bays=1)
     rows, frames = scene(wrist)
     zs = sr.zones(cfg)
-    assert sr.replay(rows, lambda k: frames[k], zs, FPS, on=False), "OFF sees the motion either way"
-    on = sr.replay(rows, lambda k: frames[k], zs, FPS, on=True)
-    assert bool(on) is events, "ON reaches only when the wrist is in the zone"
+    got = sr.replay(rows, lambda k: frames[k], zs, FPS)
+    assert got["off"], "OFF sees the motion either way"
+    assert bool(got["on"]) is events, "ON reaches only when the wrist is in the zone"
+    assert bool(got["hybrid"]) is events, "the hybrid follows a confident wrist"
+
+
+def test_hybrid_falls_back_to_the_motion_proxy_when_the_wrist_is_unsure() -> None:
+    cfg = sr.Config(Path("."), Path("."), Path("."), ["a"], y=(0.0, 0.4), bays=1)
+    rows, frames = scene((190.0, 20.0))
+    for row in rows:
+        row["kps"]["1"][5] = (190.0, 20.0, 0.0)  # the wrist is seen with no confidence
+    got = sr.replay(rows, lambda k: frames[k], sr.zones(cfg), FPS)
+    assert got["hybrid"] == got["off"] and got["off"]
 
 
 def test_unquoted_clip_ids_stay_text(tmp_path: Path) -> None:

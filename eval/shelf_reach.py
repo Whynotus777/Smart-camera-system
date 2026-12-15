@@ -1,7 +1,7 @@
-"""Scores the shelf-reach pipeline with the pose wrist ON versus OFF on any fixed overhead video set with
-labelled reach intervals (reach events against merged label episodes); zone, videos and labels all come
-from a YAML config: python -m eval.shelf_reach CONFIG.yaml. Boxes and body keypoints are cached per video,
-never face points, and the datasets and caches stay out of git."""
+"""Scores the shelf-reach pipeline on any labelled overhead video set with the hand taken from the motion
+proxy (off), the pose wrist (on) or the wrist with the proxy as fallback (hybrid): reach events against
+merged label episodes. Videos, labels and zone come from a YAML config (python -m eval.shelf_reach CONFIG.yaml);
+boxes and body keypoints are cached per video, never face points, and data and caches stay out of git."""
 
 from __future__ import annotations
 
@@ -176,22 +176,30 @@ def build_rows(
     return rows
 
 
+MODES = (
+    "off",
+    "on",
+    "hybrid",
+)  # hand from the motion proxy / the pose wrist / the wrist where confident, else the proxy
+
+
 def replay(
     rows: Sequence[dict[str, Any]],
     read: Callable[[int], Any],
     zs: list[StoreZone],
     fps: float,
-    on: bool,
+    modes: Sequence[str] = MODES,
     min_conf: float = Interaction().wrist_min_conf,
-) -> list[tuple[float, float]]:
-    """(start, end) s of every reach event from the box+motion path, the hand from the pose wrist when on."""
-    cfg = Interaction()
-    det = MotionInteractionDetector("eval", zs, cfg)
-    change = ShelfChange("eval", "eval", zs)
-    spans: list[tuple[float, float]] = []
+) -> dict[str, list[tuple[float, float]]]:
+    """(start, end) s of every reach event per mode, all modes stepped together so each frame is read once."""
+    runs = {
+        m: (MotionInteractionDetector("eval", zs, Interaction()), ShelfChange("eval", "eval", zs))
+        for m in modes
+    }
+    spans: dict[str, list[tuple[float, float]]] = {m: [] for m in modes}
 
-    def take(events: Sequence[Event]) -> None:
-        spans.extend((e.ts, float(e.data.get("t_end", e.ts))) for e in events)
+    def take(mode: str, events: Sequence[Event]) -> None:
+        spans[mode].extend((e.ts, float(e.data.get("t_end", e.ts))) for e in events)
 
     for row in rows:
         w, h, k = row["w"], row["h"], row["k"]
@@ -200,21 +208,22 @@ def replay(
             Track(frame=ref, track_id=t, bbox=tuple(b), score=0.9)
             for t, b in zip(row["ids"], row["boxes"], strict=True)
         ]
-        wrists = None
-        if on:
-            face = [(0.0, 0.0, 0.0)] * 5
-            poses = [
-                Pose(frame=ref, track_id=int(t), model_id="rows", keypoints=face + [tuple(p) for p in kp])
-                for t, kp in row["kps"].items()
-            ]
-            wrists = wrists_from_poses(poses, w, h, min_conf)
+        face = [(0.0, 0.0, 0.0)] * 5
+        poses = [
+            Pose(frame=ref, track_id=int(t), model_id="rows", keypoints=face + [tuple(p) for p in kp])
+            for t, kp in row["kps"].items()
+        ]
+        wrists = wrists_from_poses(poses, w, h, min_conf)
+        hybrid = {t: v for t, v in wrists.items() if v is not None}
         img = read(k)
-        closed = det.update(ref, img, tracks, wrists)
-        take(closed)
-        change.update(img, det.busy, closed, (), ref.ts, person_boxes(tracks, ref))
-    last = det.flush()
-    take(last)
-    change.flush(last)
+        for mode, (det, change) in runs.items():
+            closed = det.update(ref, img, tracks, {"off": None, "on": wrists, "hybrid": hybrid}[mode])
+            take(mode, closed)
+            change.update(img, det.busy, closed, (), ref.ts, person_boxes(tracks, ref))
+    for mode, (det, change) in runs.items():
+        last = det.flush()
+        take(mode, last)
+        change.flush(last)
     return spans
 
 
@@ -226,14 +235,12 @@ def evaluate(
 ) -> dict[str, dict[str, int]]:
     """Summed score per mode over the videos."""
     zs = zones(cfg)
-    out: dict[str, dict[str, int]] = {}
-    for mode in ("off", "on"):
-        total: dict[str, int] = {}
-        for name, rows in rows_by_video.items():
-            eps = episodes(read_labels(cfg, name), cfg.merge_gap_s, cfg.max_s)
-            part = score(replay(rows, readers[name], zs, fps, mode == "on"), eps, cfg.slack_s)
-            total = {k: total.get(k, 0) + v for k, v in part.items()}
-        out[mode] = total
+    out: dict[str, dict[str, int]] = {m: {} for m in MODES}
+    for name, rows in rows_by_video.items():
+        eps = episodes(read_labels(cfg, name), cfg.merge_gap_s, cfg.max_s)
+        for mode, spans in replay(rows, readers[name], zs, fps).items():
+            part = score(spans, eps, cfg.slack_s)
+            out[mode] = {k: out[mode].get(k, 0) + v for k, v in part.items()}
     return out
 
 
