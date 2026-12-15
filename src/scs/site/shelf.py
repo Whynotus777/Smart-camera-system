@@ -5,11 +5,12 @@ hand. Events carry the versioned scs.site.shelf_event schema."""
 
 from __future__ import annotations
 
+import logging
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from pydantic import BaseModel
@@ -21,7 +22,9 @@ from scs.site.hands import WIN, HandDetector
 from scs.site.interaction import event_id
 
 SHELF_SCHEMA = "scs.site.shelf_event/1"
+logger = logging.getLogger(__name__)
 MOTION_SOURCE = "scs.site.shelf.motion@1"
+SHELF_SOURCE = "scs.site.shelf.change@1"
 Action = Literal["pickup", "put_back", "touch"]
 ACTIONS: tuple[Action, ...] = ("pickup", "put_back", "touch")
 NOMINAL_DT = 0.1  # s between frames that the frame counts below are written for (10 fps)
@@ -386,6 +389,7 @@ class ShelfChange:
     windows: dict[str, list[tuple[float, float, str]]] = field(default_factory=dict)  # (start, end, reach)
     pool: Executor | None = None  # classify off the frame loop; events come out on a later update or flush
     running: list[Future[Event]] = field(default_factory=list)
+    jobs: dict[Any, Event] = field(default_factory=dict)  # the reach each running future classifies
     clock: FrameClock = field(default_factory=FrameClock)
     dropped: dict[tuple[str, str], int] = field(
         default_factory=dict
@@ -504,12 +508,16 @@ class ShelfChange:
                 wins,
             )
             if self.pool is None:
-                if (done := self._finish(*job)) is not None:
-                    out.append(done)
+                try:
+                    if (done := self._finish(*job)) is not None:
+                        out.append(done)
+                except Exception as exc:  # noqa: BLE001 (one failed classification must not stop the frame loop)
+                    out.append(self._failed(p.event, exc))
             else:
-                self.running.append(self.pool.submit(self._finish, *job))  # type: ignore[arg-type]
+                self.running.append(fut := self.pool.submit(self._finish, *job))  # type: ignore[arg-type]
+                self.jobs[fut] = p.event
         self.pending = keep
-        out += [e for f in self.running if f.done() and (e := f.result()) is not None]
+        out += [e for f in self.running if f.done() for e in self._settled(f)]
         self.running = [f for f in self.running if not f.done()]
         return out
 
@@ -559,11 +567,34 @@ class ShelfChange:
             }
         )
 
+    def _settled(self, f: Future[Event]) -> list[Event]:
+        """A finished classification as events: none if it dropped the reach, an error event if it raised."""
+        reach = self.jobs.pop(f, None)
+        try:
+            e = f.result()
+        except Exception as exc:  # noqa: BLE001 (the other closing events must still go out)
+            return [self._failed(reach, exc)]
+        return [] if e is None else [e]
+
+    def _failed(self, reach: Event | None, exc: BaseException) -> Event:
+        """A camera_health event for a reach whose classification raised: its zone, track and time."""
+        logger.warning("shelf classification failed, reach dropped: %s", type(exc).__name__, exc_info=exc)
+        return Event(
+            type=EventType.CAMERA_HEALTH,
+            camera_id=self.camera,
+            ts=reach.ts if reach else 0.0,
+            track_id=reach.track_id if reach else None,
+            zone_id=reach.zone_id if reach else None,
+            source=SHELF_SOURCE,
+            data={"state": "classification_failed", "reason": type(exc).__name__},
+        )
+
     def flush(self, reaches: Sequence[Event] = ()) -> list[Event]:
         """Reconnect or shutdown: pending reaches (and those cut short) go out unclassified (action None), as
         no settled after-view exists; the clip and a labeler still decide them."""
-        done = [e for f in self.running if (e := f.result()) is not None]  # in-flight ones finish first
+        done = [e for f in self.running for e in self._settled(f)]  # in-flight ones finish first
         self.running.clear()
+        self.jobs.clear()
         out = done + [
             e.model_copy(update={"data": {**e.data, "action": None, "shelf_event": None}})
             for e in [*(p.event for p in self.pending), *reaches]

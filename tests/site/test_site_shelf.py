@@ -908,3 +908,40 @@ def test_flush_drops_an_in_flight_classification_that_ended_with_no_event() -> N
     change.running.append(done)
     assert change.flush() == []
 
+
+def test_a_classification_that_raises_at_flush_is_an_error_event_and_the_rest_still_go_out() -> None:
+    from concurrent.futures import Future
+
+    ok, failed = Future(), Future()
+    reach = Event(
+        type=EventType.SHELF_INTERACTION, camera_id="cam", ts=3.0, track_id=5, zone_id="s1", source="t"
+    )
+    ok.set_result(reach)
+    failed.set_exception(RuntimeError("classifier bug"))
+    change = ShelfChange("s", "cam", [])
+    change.running += [failed, ok]
+    change.jobs[failed] = reach
+    out = change.flush()
+    assert [e.type for e in out] == [EventType.CAMERA_HEALTH, EventType.SHELF_INTERACTION]
+    err = out[0]
+    assert (err.zone_id, err.track_id, err.ts, err.data["state"]) == ("s1", 5, 3.0, "classification_failed")
+    assert err.data["reason"] == "RuntimeError" and not change.running and not change.jobs
+
+
+def test_a_classification_that_raises_in_line_does_not_stop_update(monkeypatch) -> None:  # noqa: ANN001
+    z = ZONES[0]
+    change = ShelfChange("store-x", "cam", ZONES)
+    monkeypatch.setattr(change, "_finish", lambda *_a: 1 / 0)
+    img = np.full((360, 640, 3), 228, np.uint8)
+    reach = Event(
+        type=EventType.SHELF_INTERACTION, camera_id="cam", ts=1.0, track_id=7, zone_id=z.id, source="t"
+    )
+    events = []
+    for _ in range(6):
+        change.update(img, set(), [])
+    change.update(img, {z.id}, [])
+    for i in range(4):
+        events += change.update(img, set(), [reach] if i == 0 else [])
+    events += change.flush()
+    assert [e.type for e in events] == [EventType.CAMERA_HEALTH]
+    assert events[0].zone_id == z.id and events[0].data["reason"] == "ZeroDivisionError"
