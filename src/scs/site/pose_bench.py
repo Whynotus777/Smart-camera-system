@@ -2,6 +2,10 @@
 store config's pose backend (RTMPose on TensorRT, an Orin) or, where that cannot load, RTMPose on ONNX CPU.
 
     python -m scs.site.pose_bench [--cameras 4] [--people 2] [--iters 50] [--backend auto|onnx|reference|M:C]
+        [--fleet-cameras 12] [--fleet-people 2] [--fps 10] [--share 0.3]
+
+It also prints ms per crop and checks the fleet budget: cameras x people at a shelf x fps x ms per crop must
+fit in share of every second; a TensorRT run over budget exits 2.
 """
 
 from __future__ import annotations
@@ -118,6 +122,19 @@ def measure(svc: LiveService, items: list[Any], iters: int, warmup: int = 3) -> 
     }
 
 
+def budget(cameras: int, people: float, fps: float, ms_per_crop: float, share: float) -> dict[str, Any]:
+    """The pose path's load, in ms of pose time per second of wall time, against share of that second."""
+    need, allowed = cameras * people * fps * ms_per_crop, 1000 * share
+    return {
+        "fleet_cameras": cameras,
+        "fleet_people": people,
+        "fps": fps,
+        "need_ms_per_s": round(need, 1),
+        "allowed_ms_per_s": round(allowed, 1),
+        "within": need <= allowed,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cameras", type=int, default=4)
@@ -126,6 +143,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--backend", default="auto", help="auto, onnx, reference, or module:Class built with no arguments"
     )
+    ap.add_argument("--fleet-cameras", type=int, default=12, help="cameras the budget is checked for")
+    ap.add_argument("--fleet-people", type=float, default=2, help="people at a shelf per camera")
+    ap.add_argument("--fps", type=float, default=10, help="analysed frames per second per camera")
+    ap.add_argument("--share", type=float, default=0.3, help="share of each second the pose path may use")
     ap.add_argument("--config", type=Path, default=STORE_ZERO)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
@@ -143,10 +164,14 @@ def main(argv: list[str] | None = None) -> int:
         "people_per_camera": a.people,
         **measure(svc, items, a.iters),
     }
+    crops = a.cameras * a.people
+    result["p50_ms_per_crop"] = round(result["p50_ms"] / crops, 2)
+    result["p99_ms_per_crop"] = round(result["p99_ms"] / crops, 2)
+    result["budget"] = budget(a.fleet_cameras, a.fleet_people, a.fps, result["p50_ms_per_crop"], a.share)
     print("pose_bench " + json.dumps(result))
     if a.out:
         a.out.write_text(json.dumps(result, indent=1))
-    return 0
+    return 0 if result["reference_only"] or result["budget"]["within"] else 2
 
 
 if __name__ == "__main__":

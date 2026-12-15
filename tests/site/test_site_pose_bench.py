@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from scs.site.config import StoreConfig
-from scs.site.pose_bench import STORE_ZERO, choose_backend, main, measure, rig
+from scs.site.pose_bench import STORE_ZERO, budget, choose_backend, main, measure, rig
 
 
 class CountingBackend:
@@ -51,3 +51,19 @@ def test_cli_prints_and_writes_the_backend_it_used(tmp_path, capsys):
     assert printed == json.loads(out.read_text())
     assert printed["backend"] == "reference" and printed["runtime"] == "numpy-reference"
     assert printed["reference_only"] is True and printed["cameras"] == 2
+
+
+def test_budget_is_cameras_times_people_times_fps_times_ms_per_crop_against_a_share_of_each_second():
+    ok = budget(12, 2, 10, 1.0, 0.3)
+    assert ok["need_ms_per_s"] == 240.0 and ok["allowed_ms_per_s"] == 300.0 and ok["within"]
+    assert not budget(12, 2, 10, 1.5, 0.3)["within"], "360 ms of pose time per second does not fit in 300"
+    assert budget(12, 2, 10, 40.0, 0.3)["need_ms_per_s"] == 9600.0, "CPU ONNX at about 40 ms per crop"
+
+
+def test_cli_reports_ms_per_crop_and_the_budget_but_only_a_tensorrt_run_can_fail_it(tmp_path, capsys):
+    argv = ["--backend", "reference", "--cameras", "2", "--people", "2", "--iters", "2", "--share", "1e-9"]
+    assert main(argv) == 0, "a CPU reference run reports the budget and never fails the check"
+    printed = json.loads(capsys.readouterr().out.removeprefix("pose_bench "))
+    assert (
+        printed["p50_ms_per_crop"] == round(printed["p50_ms"] / 4, 2) and printed["budget"]["within"] is False
+    )

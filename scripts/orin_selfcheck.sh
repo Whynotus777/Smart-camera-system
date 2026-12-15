@@ -57,7 +57,7 @@ if ((DRY)); then
   record engine-build SKIP "would run scs.perception.detect_export dfine"
   record gpu-bench SKIP "would run scs.perception.gpu_bench on the demo clip, 16 frames, 20 batches"
   record pose-engine SKIP "would run scripts/build_rtmpose_engine.sh (trtexec, fp16, from the sha256-pinned ONNX)"
-  record pose-bench SKIP "would run scs.site.pose_bench: LiveService._wrists across 4 cameras, p50 and p99"
+  record pose-bench SKIP "would run scs.site.pose_bench: LiveService._wrists across 4 cameras, p50 and p99, ms per crop against the fleet budget"
 else
   t=$(run -c "$PROBE" 2>&1 | tail -n 1)
   if [[ $t == tensorrt* ]]; then record tensorrt-real PASS "$t on the driver's libraries"
@@ -85,10 +85,14 @@ else
   fi
   cfg=/opt/scs/configs/stores/store-zero.yaml; ((HOST)) && cfg=$REPO/configs/stores/store-zero.yaml
   mkdir -p "$MODELS"
-  if b=$(run -m scs.site.pose_bench --config "$cfg" --cameras 4 --iters 50 --out "$MODELS/pose_bench.json" 2>&1); then
-    pb=$(grep -a '^pose_bench ' <<<"$b" | cut -c12-)
-    if [[ $pb == *'"reference_only": true'* ]]; then record pose-bench SKIP "TensorRT backend did not run, CPU reference only: ${pb:0:160}"
-    else record pose-bench PASS "${pb:0:200}"; fi
+  b=$(run -m scs.site.pose_bench --config "$cfg" --cameras 4 --iters 50 --out "$MODELS/pose_bench.json" \
+    --fleet-cameras "${SCS_FLEET_CAMERAS:-12}" --fleet-people "${SCS_FLEET_PEOPLE:-2}" --fps "${SCS_FPS:-10}" \
+    --share "${SCS_POSE_SHARE:-0.3}" 2>&1); rc=$?
+  pb=$(grep -a '^pose_bench ' <<<"$b" | cut -c12-)
+  crop=$(grep -ao '"p50_ms_per_crop": [0-9.]*' <<<"$pb" | cut -d' ' -f2)
+  if [[ $pb == *'"reference_only": true'* ]]; then record pose-bench SKIP "TensorRT backend did not run, CPU reference only: ${pb:0:160}"
+  elif ((rc == 0)); then record pose-bench PASS "${crop} ms per crop (p50), within the fleet budget: ${pb:0:160}"
+  elif ((rc == 2)); then record pose-bench FAIL "${crop} ms per crop (p50) is over the fleet budget: ${pb:0:160}"
   else record pose-bench FAIL "$(tail -n 1 <<<"$b" | cut -c1-200)"; fi
 fi
 
