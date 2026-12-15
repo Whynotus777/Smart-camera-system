@@ -87,11 +87,15 @@ def test_replay_off_and_on_run_on_cached_rows() -> None:
     assert on == off, "with no pose wrists the ON path falls back to the OFF behaviour"
 
 
-def scene(wrist: tuple[float, float]) -> tuple[list[dict[str, object]], list[np.ndarray]]:
+def scene(
+    wrist: tuple[float, float],
+    elbow: tuple[float, float] = (170.0, 45.0),
+    shoulder: tuple[float, float] = (150.0, 70.0),
+) -> tuple[list[dict[str, object]], list[np.ndarray]]:
     """60 frames with a flickering block in the shelf zone and a person whose right arm ends at wrist (px)."""
     off = (0.0, 0.0, 0.0)
     body = [off] * 12  # COCO17 5..16: shoulders, elbows, wrists, hips, knees, ankles
-    body[1], body[3], body[5] = (150.0, 70.0, 0.9), (170.0, 45.0, 0.9), (*wrist, 0.9)
+    body[1], body[3], body[5] = (*shoulder, 0.9), (*elbow, 0.9), (*wrist, 0.9)
     frames, rows = [], []
     for k in range(60):
         img = np.full((H, W, 3), 90, np.uint8)
@@ -139,3 +143,20 @@ def test_mat_labels_without_scipy_fail_with_a_clear_error(
     cfg = sr.Config(tmp_path, tmp_path, tmp_path, ["a"])
     with pytest.raises(ImportError, match=r"scipy.*\.\[merl\]"):
         sr.read_labels(cfg, "a")
+
+
+def test_hand_beyond_moves_confident_wrists_along_the_forearm() -> None:
+    body = [(0.0, 0.0, 0.0)] * 12
+    body[3], body[5] = (100.0, 100.0, 0.9), (110.0, 80.0, 0.9)  # right elbow, right wrist
+    body[2], body[4] = (50.0, 50.0, 0.9), (60.0, 60.0, 0.1)  # left wrist unsure
+    assert sr.hand_beyond(body, 0.5, 0.3)[5] == (115.0, 70.0, 0.9)
+    assert sr.hand_beyond(body, 0.5, 0.3)[4] == (60.0, 60.0, 0.1)
+    assert sr.hand_beyond(body, 0.0, 0.3) == [tuple(p) for p in body]
+
+
+def test_hand_point_brings_a_wrist_just_below_the_zone_into_it() -> None:
+    cfg = sr.Config(Path("."), Path("."), Path("."), ["a"], y=(0.0, 0.4), bays=1)
+    rows, frames = scene((180.0, 105.0), elbow=(165.0, 150.0), shoulder=(150.0, 200.0))
+    run = lambda extend: sr.replay(rows, lambda k: frames[k], sr.zones(cfg), FPS, extend=extend)  # noqa: E731
+    assert not run(0.0)["on"], "the wrist alone stops short of the zone"
+    assert run(0.5)["on"], "the hand beyond it is inside"

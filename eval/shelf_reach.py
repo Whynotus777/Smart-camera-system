@@ -55,6 +55,7 @@ class Config:
     max_s: float = 75.0
     slack_s: float = 0.5  # an event matches an episode this close
     merge_gap_s: float = 1.0  # label intervals closer than this are one reach episode
+    hand_extend: float = 0.0  # the hand sits this fraction of the elbow-to-wrist vector beyond the wrist
     mat_classes: tuple[int, ...] = (
         0,
         1,
@@ -176,6 +177,16 @@ def build_rows(
     return rows
 
 
+def hand_beyond(body: Sequence[Sequence[float]], extend: float, min_conf: float) -> list[tuple[float, ...]]:
+    """Body keypoints (COCO 5..16), each confident wrist moved on along its forearm by extend."""
+    out = [tuple(p) for p in body]
+    for elbow, wrist in ((3, 5), (2, 4)):
+        (ex, ey, ec), (wx, wy, wc) = out[elbow], out[wrist]
+        if extend and ec >= min_conf and wc >= min_conf:
+            out[wrist] = (wx + extend * (wx - ex), wy + extend * (wy - ey), wc)
+    return out
+
+
 MODES = (
     "off",
     "on",
@@ -190,6 +201,7 @@ def replay(
     fps: float,
     modes: Sequence[str] = MODES,
     min_conf: float = Interaction().wrist_min_conf,
+    extend: float = 0.0,
 ) -> dict[str, list[tuple[float, float]]]:
     """(start, end) s of every reach event per mode, all modes stepped together so each frame is read once."""
     runs = {
@@ -209,9 +221,10 @@ def replay(
             for t, b in zip(row["ids"], row["boxes"], strict=True)
         ]
         face = [(0.0, 0.0, 0.0)] * 5
+        row_kps = {t: hand_beyond(kp, extend, min_conf) for t, kp in row["kps"].items()}
         poses = [
             Pose(frame=ref, track_id=int(t), model_id="rows", keypoints=face + [tuple(p) for p in kp])
-            for t, kp in row["kps"].items()
+            for t, kp in row_kps.items()
         ]
         wrists = wrists_from_poses(poses, w, h, min_conf)
         hybrid = {t: v for t, v in wrists.items() if v is not None}
@@ -238,7 +251,7 @@ def evaluate(
     out: dict[str, dict[str, int]] = {m: {} for m in MODES}
     for name, rows in rows_by_video.items():
         eps = episodes(read_labels(cfg, name), cfg.merge_gap_s, cfg.max_s)
-        for mode, spans in replay(rows, readers[name], zs, fps).items():
+        for mode, spans in replay(rows, readers[name], zs, fps, extend=cfg.hand_extend).items():
             part = score(spans, eps, cfg.slack_s)
             out[mode] = {k: out[mode].get(k, 0) + v for k, v in part.items()}
     return out
