@@ -35,3 +35,18 @@ was in the zone) was measured and rejected: confident wrists are in the zone for
 so the rule reduces to "box stationary", which removes real events first (T=0.1 removes 8 events, all on an episode, none
 of the off-episode ones; T=0.2 drops untouched-episode coverage from 5 to 3). Box movement and wrist-to-zone distance
 overlap between the 30_2 standing-shopper events and real ones, so neither separates them.
+
+### never_cleared suppressors, measured on the 35 new production events (3 false, 32 real; 8 untouched episodes, 5 covered)
+
+Suppress when the evidence is below the threshold (missing evidence counts as none). "false" = of the 3 off-episode events.
+
+| Evidence | Threshold | Suppressed | False / real | Untouched covered (overlap, start-in) |
+|---|---|---|---|---|
+| peak zone motion (frames with |diff| > 25, share of zone, event +-0.4 s) | < 0.05 | 1 | 0 / 1 | 5, 5 |
+| same | < 0.08 | 7 | 1 / 6 | 5, 4 |
+| mean zone motion | < 0.03 | 6 | 0 / 6 | 5, 5 |
+| wrist approach (start-third median distance minus minimum, zone fractions) | < 0.005 | 24 | 2 / 22 | 3, 3 |
+| same | < 0.01 | 27 | 3 / 24 | 3, 3 |
+
+The 3 false events (30_2 at 33.8 s, 41.6 s, 42.0 s) have peak motion 0.05-0.10 and mean 0.03-0.04, inside the real events'
+range (0.05-0.41, 0.02-0.20). Neither motion nor wrist approach separates them; no suppressor was added.
