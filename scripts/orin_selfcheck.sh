@@ -32,6 +32,7 @@ if ((HOST)); then
   run() { "${SCS_PYTHON:-python3}" "$@"; }
 else
   run() { docker run --rm --runtime nvidia -v "$MODELS:/opt/scs/models" -v "$REPO/tests/fixtures/video:/clips:ro" \
+            -v "$MODELS:/srv/scs/models" -v "$REPO/configs:/opt/scs/configs:ro" \
             --entrypoint python "$IMAGE" "$@"; }
 fi
 
@@ -52,6 +53,7 @@ if ((DRY)); then
   record tensorrt-real SKIP "would import tensorrt and create a Builder on the real driver libraries"
   record engine-build SKIP "would run scs.perception.detect_export dfine"
   record gpu-bench SKIP "would run scs.perception.gpu_bench on the demo clip, 16 frames, 20 batches"
+  record pose-bench SKIP "would run scs.site.pose_bench: LiveService._wrists across 4 cameras, p50 and p99"
 else
   t=$(run -c "$PROBE" 2>&1 | tail -n 1)
   if [[ $t == tensorrt* ]]; then record tensorrt-real PASS "$t on the driver's libraries"
@@ -71,17 +73,26 @@ else
       else record gpu-bench FAIL "the TensorRT backend did not run: ${trt:0:160}"; fi
     else record gpu-bench FAIL "$(tail -n 1 <<<"$b" | cut -c1-200)"; fi
   else record gpu-bench SKIP "no engine"; fi
+  cfg=/opt/scs/configs/stores/store-zero.yaml; ((HOST)) && cfg=$REPO/configs/stores/store-zero.yaml
+  mkdir -p "$MODELS"
+  if b=$(run -m scs.site.pose_bench --config "$cfg" --cameras 4 --iters 50 --out "$MODELS/pose_bench.json" 2>&1); then
+    pb=$(grep -a '^pose_bench ' <<<"$b" | cut -c12-)
+    if [[ $pb == *'"reference_only": true'* ]]; then record pose-bench SKIP "no pose backend installed yet, CPU reference only: ${pb:0:160}"
+    else record pose-bench PASS "${pb:0:200}"; fi
+  else record pose-bench FAIL "$(tail -n 1 <<<"$b" | cut -c1-200)"; fi
 fi
 
 mkdir -p "$(dirname "$OUT")"
-python3 - "$OUT" "$DRY" "$MODELS/dfine-s/gpu_bench.json" "${RESULTS[@]}" <<'PY'
+python3 - "$OUT" "$DRY" "$MODELS/dfine-s/gpu_bench.json" "$MODELS/pose_bench.json" "${RESULTS[@]}" <<'PY'
 import json, os, sys, time
-path, dry, bench, *rows = sys.argv[1:]
+path, dry, bench, pose, *rows = sys.argv[1:]
 checks = [dict(zip(("check", "result", "detail"), r.split("|", 2))) for r in rows]
 doc = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "dry_run": dry == "1", "checks": checks,
        "passed": not any(c["result"] == "FAIL" for c in checks)}
 if dry != "1" and os.path.exists(bench):
     doc["gpu_bench"] = json.load(open(bench))
+if dry != "1" and os.path.exists(pose):
+    doc["pose_bench"] = json.load(open(pose))
 json.dump(doc, open(path, "w"), indent=1)
 PY
 echo "== report: $OUT ($( ((FAILED)) && echo FAIL || echo 'no failures'))"
