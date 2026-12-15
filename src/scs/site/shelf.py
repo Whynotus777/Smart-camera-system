@@ -562,7 +562,7 @@ class ShelfChange:
     def flush(self, reaches: Sequence[Event] = ()) -> list[Event]:
         """Reconnect or shutdown: pending reaches (and those cut short) go out unclassified (action None), as
         no settled after-view exists; the clip and a labeler still decide them."""
-        done = [f.result() for f in self.running]  # classifications already under way finish first
+        done = [e for f in self.running if (e := f.result()) is not None]  # in-flight ones finish first
         self.running.clear()
         out = done + [
             e.model_copy(update={"data": {**e.data, "action": None, "shelf_event": None}})

@@ -897,3 +897,14 @@ def test_the_still_wrist_rule_needs_the_wrist_in_the_zone_for_long_enough() -> N
     assert still_wrist_events(4, (0.5, 0.8)) == [], "a wrist below the zone is not a touch"
     assert still_wrist_events(4, None) == [], "with no wrist the motion proxy has nothing to hold"
     assert still_wrist_events(20, (0.5, 0.2)) == [], "a wrist in the zone for less than N frames is a pass"
+
+
+def test_flush_drops_an_in_flight_classification_that_ended_with_no_event() -> None:
+    from concurrent.futures import Future
+
+    done: Future = Future()
+    done.set_result(None)  # a reach the classifier dropped (no event), still in flight at the close
+    change = ShelfChange("s", "cam", [])
+    change.running.append(done)
+    assert change.flush() == []
+
