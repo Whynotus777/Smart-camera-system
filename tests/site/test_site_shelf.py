@@ -827,16 +827,32 @@ def test_a_change_made_inside_another_reachs_window_is_cut_from_this_reachs_view
     assert classify(view(gap), view(taken), mask, MARGIN, trail, first, [])[2] == both[2]  # alone: unchanged
 
 
-def test_a_region_always_under_a_person_box_has_no_change_time_and_is_kept() -> None:
+def test_a_region_already_changed_under_a_box_in_the_earliest_crop_is_kept_but_one_seen_changing_is_cut() -> (
+    None
+):
     gap, restocked, taken = [True, True, False, True, True, True], FULL, [True, True, True, True, False, True]
     z, w, h = ZONES[0], 640, 360
     view = lambda products: crop(_shelf_frame(products), z, MARGIN)  # noqa: E731 (a one-line crop of the shelf)
-    body = np.ones(view(gap).shape[:2], bool)  # a lingering shopper over the whole zone while slot 4 empties
-    frames = [(0.9, view(gap), None)] + [(1.2 + 0.1 * k, view(restocked), None) for k in range(10)]
-    trail = frames + [(2.2, view(taken), body)] * 2
-    mask, first = zone_mask(z, w, h), (1.0, 1.5)
+    body = np.ones(view(gap).shape[:2], bool)  # a shopper over the whole zone
+    later = [(1.2 + 0.1 * k, view(restocked), None) for k in range(10)] + [(2.2, view(taken), None)]
+    mask, first, other = zone_mask(z, w, h), (1.0, 1.5), [(2.0, 2.5)]
     both = classify(view(gap), view(taken), mask, MARGIN)
-    mine = classify(view(gap), view(taken), mask, MARGIN, trail, first, [(2.0, 2.5)])
-    assert mine[2] == both[2]  # slot 4 was never seen in the open: nothing is cut, as before
-    no_clean = [(ts, img, body) for ts, img, _ in trail]
-    assert classify(view(gap), view(taken), mask, MARGIN, no_clean, first, [(2.0, 2.5)])[2] == both[2]
+    unknown = [(0.9, view(taken), body), *later]  # the body was over slot 4, already empty, from the start
+    seen = [(0.9, view(gap), body), *later]  # the body was there but slot 4 was still full: it changed at 2.2
+    kept = classify(view(gap), view(taken), mask, MARGIN, unknown, first, other)
+    assert kept[2] == both[2]
+    cut = classify(view(gap), view(taken), mask, MARGIN, seen, first, other)
+    assert cut[2] < 0.7 * both[2]
+
+
+def test_a_region_already_changed_in_a_trail_that_starts_after_the_reach_did_is_kept() -> None:
+    gap, restocked, taken = [True, True, False, True, True, True], FULL, [True, True, True, True, False, True]
+    z, w, h = ZONES[0], 640, 360
+    view = lambda products: crop(_shelf_frame(products), z, MARGIN)  # noqa: E731 (a one-line crop of the shelf)
+    rest = [(1.7 + 0.1 * k, view(restocked), None) for k in range(5)] + [(2.2, view(taken), None)]
+    mask, first, other = zone_mask(z, w, h), (1.0, 1.2), [(1.6, 1.9)]
+    both = classify(view(gap), view(taken), mask, MARGIN)
+    late = classify(view(gap), view(taken), mask, MARGIN, [(1.6, view(restocked), None), *rest], first, other)
+    assert late[2] == both[2]  # slot 2 was already restocked when the crops began: it may be this reach's own
+    early = classify(view(gap), view(taken), mask, MARGIN, [(0.9, view(gap), None), *rest], first, other)
+    assert early[2] < 0.7 * both[2]  # the crops cover the whole reach: slot 2 is seen changing in the other's

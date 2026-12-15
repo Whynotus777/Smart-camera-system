@@ -220,11 +220,12 @@ def change_times(
     labels: np.ndarray,
     regions: Sequence[int],
     margin: int,
+    since: float = 0.0,
 ) -> dict[int, float]:
     """The first time of each change region (a label in labels, over the margin-trimmed zone) at which its
-    diff from the before view reached half of its final size, read off the zone's crops over the reach. Only
-    frames where no person box touches the region count, so a body is never read as a change; a region not
-    seen in the open before it changed has no time."""
+    diff from the before view reached half of its final size, read off the zone's crops over the reach.
+    A region already changed in the zone's earliest crop has no time if that crop was taken after since (the
+    crops miss the start of the reach, so it may be this reach's own) or has a person box over the region."""
     import cv2
 
     def grey(img: np.ndarray) -> np.ndarray:
@@ -237,24 +238,23 @@ def change_times(
     final = _changed(g0[inner], np.roll(np.roll(grey(after), -dy, 0), -dx, 1)[inner], ones)
     half = {c: 0.5 * int((final & (labels == c)).sum()) for c in regions}
     out: dict[int, float] = {}
-    calm: set[int] = set()  # regions seen in the open before they changed
-    unseen: set[int] = set()
+    unknown: set[int] = set()
+    first = True  # the earliest sighting: a region already changed there may have done so before it
     for ts, img, covered in trail:
         if img.shape != before.shape:
             continue
         g1 = np.roll(np.roll(grey(img), -dy, 0), -dx, 1)
         g1 = g1 + float(np.clip(np.median(g0) - np.median(g1), -60, 60))
         now = _changed(g0[inner], g1[inner], ones)
-        hidden = None if covered is None else covered[inner]
+        covered_px = None if covered is None else covered[inner]
         for c in regions:
-            if c in out or c in unseen or (hidden is not None and (hidden & (labels == c)).any()):
+            if c in out or c in unknown or int((now & (labels == c)).sum()) < max(1.0, half[c]):
                 continue
-            if int((now & (labels == c)).sum()) < max(1.0, half[c]):
-                calm.add(c)
-            elif c in calm:
-                out[c] = ts
+            if first and (ts > since or covered_px is not None and (covered_px & (labels == c)).any()):
+                unknown.add(c)
             else:
-                unseen.add(c)  # first seen already changed: it happened out of sight, when is not known
+                out[c] = ts
+        first = False
     return out
 
 
@@ -314,7 +314,7 @@ def _without_others(
 
     count, labels = cv2.connectedComponents(cv2.dilate(changed.astype(np.uint8), np.ones((3, 3), np.uint8)))
     regions = [c for c in range(1, count) if int((changed & (labels == c)).sum()) >= BLOB_MIN]
-    when = change_times(before, after, trail, labels, regions, margin)
+    when = change_times(before, after, trail, labels, regions, margin, own[0] - WINDOW_SLACK_S)
 
     def inside(t: float, window: tuple[float, float]) -> bool:
         return window[0] - WINDOW_SLACK_S <= t <= window[1] + WINDOW_SLACK_S
