@@ -1,0 +1,24 @@
+# Shadow and gate evaluation: pinned definitions
+
+What this file does: fixes the words "gate number" and "touched" so a number quoted in one round means the same in the next.
+
+## The main-gate number ("943/2")
+
+Run `r65/cells.py` for seeds 7, 11, 13 and 17, each at the base and half frame rate, on the `overhead` and `overhead_linger`
+scenes. Every cell line is `<seed> <rate> <scene> pi=<n>:<precision>/<recall> pu=... to=...` (pickup, put_back, touch).
+
+- predictions `n` = events with an action. Events with `action=None` (flushed at the end of the stream) are not counted.
+- true positives = sum over all 48 action counts of `round(n * precision)`.
+- false positives = predictions - true positives.
+- 943/2 is true/false positives out of 945 predictions. Recall is not part of it.
+
+`python eval/gate_totals.py g*_cells_*.log` prints it. The oracle gate (171/20) and two-shopper gate (165/59) are the
+`tp`/`fp` lines of `shelf_eval_wrist` (sigma 4 and none), 240 truth events each.
+
+## "Touched" (MERL episodes)
+
+An episode (Reach, Retract and Hand-In intervals merged at gaps of 1.0 s) is *touched* by a stream when at least one
+typed event of that stream, of any action and including `action=None` unclassified ones, has its interval
+`[ts, t_end]` overlap the episode widened by the 0.5 s slack. Reported per stream (production, pose wrist, either)
+and per flag setting. An event is *on an episode* by the same overlap rule; the stricter *starts in an episode*
+(its `ts` inside the widened episode) is reported next to it, because a long never_cleared event overlaps by length alone.
