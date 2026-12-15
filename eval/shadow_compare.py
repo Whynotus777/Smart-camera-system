@@ -18,12 +18,15 @@ _NO_PAIR = 1e9  # cost of a pair that may not agree, far above any real total
 
 def parse(lines: Iterable[str]) -> dict[str, Streams]:
     """The shadow events of a log by kind (reach, typed) and stream, in time order; other lines are ignored.
-    A line with no kind is a reach."""
+    A line with no kind is a reach; a typed event with no action was flushed before it was classified, so
+    it is kept apart as truncated and never scored."""
     out: dict[str, Streams] = {}
     for line in lines:
         head, sep, tail = line.partition("shadow {")
         if sep and (event := json.loads("{" + tail)).get("stream") in ("production", "pose_wrist"):
             kind = event.get("kind", "reach")
+            if kind == "typed" and event.get("action") is None:
+                kind = "truncated"
             out.setdefault(kind, {"production": [], "pose_wrist": []})[event["stream"]].append(event)
     return {k: {s: sorted(es, key=lambda e: e["ts"]) for s, es in v.items()} for k, v in out.items()}
 
@@ -155,6 +158,10 @@ def table(rows: list[tuple[str, tuple[int, int, int]]]) -> list[str]:
 def section(kind: str, streams: Streams, slack: float, bays: int) -> list[str]:
     """One kind's counts, its agreement under each zone rule and its per-zone (and per-action) counts."""
     prod, shadow = streams["production"], streams["pose_wrist"]
+    if kind == "truncated":
+        return [
+            f"== truncated before classified, not scored | production {len(prod)} | pose wrist {len(shadow)}"
+        ]
     rules = [("same zone", 0), (f"adjacent bay (+-{bays})", bays), ("time only", None)]
     rows = [(name, pair(prod, shadow, slack, tol)) for name, tol in rules]
     if kind == "typed":

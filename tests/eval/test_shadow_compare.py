@@ -138,3 +138,16 @@ def test_the_command_line_reads_a_log_file(tmp_path: Path, capsys) -> None:  # n
     assert sc.main([str(path), "--slack", "0.3", "--bays", "2"]) == 0
     out = capsys.readouterr().out
     assert "adjacent bay (+-2) | 2 | 2 | 2" in out
+
+
+def test_typed_events_flushed_before_a_classification_are_truncated_not_scored() -> None:
+    log = [
+        line("production", "bay1", 1.0, 1.0, "typed", "touch"),
+        line("pose_wrist", "bay1", 1.0, 1.0, "typed", "touch"),
+        line("production", "bay3", 72.8, 74.8, "typed", None),
+    ]
+    got = sc.parse(log)
+    assert len(got["truncated"]["production"]) == 1 and len(got["typed"]["production"]) == 1
+    text = sc.report(got)
+    assert "== typed | production 1 | pose wrist 1" in text and "same zone | 1 | 0 | 0 | 1/1 (100%)" in text
+    assert "== truncated before classified, not scored | production 1 | pose wrist 0" in text
