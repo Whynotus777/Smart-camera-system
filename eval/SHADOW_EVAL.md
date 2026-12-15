@@ -58,3 +58,17 @@ separate (AUC of no-below-yes: mean zone motion 0.72, peak 0.68, box movement 0.
 event lost, the best single cut suppresses 4 of 17 no (more than 10 confident wrist samples) and the best pair, found by search
 over the 70 judged events, suppresses 8 of 17 (peak motion < 0.105 and length > 1.6 s). That pair is fitted in-sample and is left
 out of the code.
+
+### Real hand detector as a contact signal (round 95)
+
+HandDetector (the SVM fitted on synthetic overhead scenes, frames scaled to 640 px wide, up to 6 frames per event, searched in the
+event's person box) on the 81 labelled events. Features: best hand score; best hand score within 0.06 of the zone; share of
+frames with a hand that near the zone; nearest hand to the zone. AUC of no-below-yes: best score 0.67, near score 0.56, near share 0.58,
+nearest distance 0.40. No cut suppresses a false event while losing at most one real one, so it does not separate; no code change.
+The detector was fitted on synthetic scenes and has never seen MERL footage, so a detector fitted on MERL-like crops is the fair retest.
+
+### False-case pool
+
+17 false events from the flag-on replay plus 13 mined windows (source "mined_window"): 2.4 s windows of a stationary person at a bay
+with no MERL reach label within 0.5 s, each checked on a five-frame sheet, all no contact. 30 false cases in all; the 13 windows are
+not events the flag emits, so measure a suppressor on the 17 events and use the windows only for false-positive counts.
