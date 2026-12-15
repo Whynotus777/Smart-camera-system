@@ -72,3 +72,18 @@ The detector was fitted on synthetic scenes and has never seen MERL footage, so 
 17 false events from the flag-on replay plus 13 mined windows (source "mined_window"): 2.4 s windows of a stationary person at a bay
 with no MERL reach label within 0.5 s, each checked on a five-frame sheet, all no contact. 30 false cases in all; the 13 windows are
 not events the flag emits, so measure a suppressor on the 17 events and use the windows only for false-positive counts.
+
+### Out-of-sample checks (round 96)
+
+Leave-one-video-out on the 17 no and 53 yes events (eval/never_cleared_lovo.py, features from the zone-motion sweep): fitting
+"peak motion < T1 and event length > T2" without the held-out video removes 3 of 17 no and loses 1 of 53 yes when training
+allows no yes losses, and removes 7 of 17 no and loses 4 of 53 yes when it allows one. In-sample the same family looked like
+8 of 17 for 1 of 53. Out of sample it costs more real events than it gains, so it is not wired in.
+
+A reach-in-progress classifier fitted on MERL train videos 1_1-18_1 (none an event video; HOG of the shelf strip, linear SVM,
+frames inside Reach, Retract and Hand-In labels as positives, frames with no label within 1 s as negatives) scored the 81 events:
+AUC of no-below-yes 0.50 (max score), 0.45 (mean), 0.48 (share of frames above 0), train accuracy 0.62. A variant with a foreground
+mask and person-present negatives gave 0.61, 0.60 and 0.59 with train accuracy 0.57. Neither has a cut that removes a no event
+while losing at most one yes. The labels mark the whole episode (including holding an item at the shelf) and carry no bay, so
+the classifier learns "a person is at the shelf", which is true of every never_cleared event. Hand or wrist boxes on MERL frames
+are the missing training signal.
