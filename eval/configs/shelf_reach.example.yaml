@@ -2,6 +2,6 @@
 videos: /data/overhead_videos        # <name>.mp4, or set video_pattern
 labels: /data/labels                 # <name>.json {"intervals": [[start_s, end_s], ...]} or MERL <name>_label.mat
 cache: /data/cache                   # per-video boxes and body keypoints (no face points), rebuilt with --rebuild
-names: ["clip_a", "clip_b"]          # quote ids like "27_1": YAML reads a bare 27_1 as the number 271
+names: [clip_a, clip_b]            # ids like 27_1 stay text
 # video_pattern: "{name}_crop.mp4"
 zone: {x: [0.10, 0.92], y: [0.30, 0.50], bays: 8}   # shelf front as equal bays, fractions of the frame

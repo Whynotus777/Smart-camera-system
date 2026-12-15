@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,19 @@ from scs.site.wrists import wrists_from_poses
 
 MIN_BOX_AREA = 1600  # px^2: a person box smaller than 40x40 is a stray detection
 BODY = range(5, 17)  # COCO17 shoulders to ankles; the five face points are dropped before anything is cached
+
+
+class _Loader(yaml.SafeLoader):
+    """YAML 1.1 reads bare 27_1 as 271; only plain digits are ints here, so clip ids stay text."""
+
+
+_Loader.yaml_implicit_resolvers = {
+    k: [(t, r) for t, r in v if t != "tag:yaml.org,2002:int"]
+    for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_Loader.add_implicit_resolver(
+    "tag:yaml.org,2002:int", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)$"), list("-+0123456789")
+)
 
 
 @dataclass(frozen=True)
@@ -49,11 +63,12 @@ class Config:
 
     @classmethod
     def load(cls, path: Path) -> Config:
-        raw: dict[str, Any] = yaml.safe_load(path.read_text())
+        raw: dict[str, Any] = yaml.load(path.read_text(), _Loader)  # noqa: S506 (the loader is a SafeLoader)
         kw = {**raw, **raw.pop("zone", {})}
         kw.pop("zone", None)
         for key in ("videos", "labels", "cache"):
             kw[key] = path.parent / kw[key]
+        kw["names"] = [str(n) for n in kw["names"]]
         for key in ("x", "y", "mat_classes"):
             if key in kw:
                 kw[key] = tuple(kw[key])
@@ -88,7 +103,10 @@ def read_labels(cfg: Config, name: str) -> list[tuple[float, float]]:
     """Arm-out intervals in seconds for one video, from its JSON or MERL .mat label file."""
     if (js := cfg.labels / f"{name}.json").is_file():
         return [tuple(i) for i in json.loads(js.read_text())["intervals"]]
-    import scipy.io as sio  # type: ignore[import-untyped]  # only the MERL label files need it
+    try:
+        import scipy.io as sio  # type: ignore[import-untyped]  # only the MERL label files need it
+    except ImportError as exc:
+        raise ImportError("MERL .mat labels need scipy: pip install -e '.[merl]'") from exc
 
     tlabs = sio.loadmat(str(cfg.labels / f"{name}_label.mat"))["tlabs"].ravel()
     return [

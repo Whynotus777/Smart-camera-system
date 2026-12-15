@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from eval import shelf_reach as sr
 from scs.contracts import FrameRef, Pose, Track
@@ -83,3 +85,47 @@ def test_replay_off_and_on_run_on_cached_rows() -> None:
     assert off, "the box+motion path must see a block entering the zone"
     assert sr.score(off, [(0.6, 1.4)], 0.5)["found"] == 1
     assert on == off, "with no pose wrists the ON path falls back to the OFF behaviour"
+
+
+def scene(wrist: tuple[float, float]) -> tuple[list[dict[str, object]], list[np.ndarray]]:
+    """60 frames with a flickering block in the shelf zone and a person whose right arm ends at wrist (px)."""
+    off = (0.0, 0.0, 0.0)
+    body = [off] * 12  # COCO17 5..16: shoulders, elbows, wrists, hips, knees, ankles
+    body[1], body[3], body[5] = (150.0, 70.0, 0.9), (170.0, 45.0, 0.9), (*wrist, 0.9)
+    frames, rows = [], []
+    for k in range(60):
+        img = np.full((H, W, 3), 90, np.uint8)
+        if 20 <= k < 40:
+            img[10:50, 140:200] = 255 * (k % 2)
+        frames.append(img)
+        rows.append(
+            {"k": k, "w": W, "h": H, "ids": [1], "boxes": [[120.0, 40.0, 200.0, 230.0]], "kps": {"1": body}}
+        )
+    return rows, frames
+
+
+@pytest.mark.parametrize(("wrist", "events"), [((190.0, 20.0), True), ((190.0, 200.0), False)])
+def test_on_path_takes_the_hand_from_the_pose_wrist(wrist: tuple[float, float], events: bool) -> None:
+    cfg = sr.Config(Path("."), Path("."), Path("."), ["a"], y=(0.0, 0.4), bays=1)
+    rows, frames = scene(wrist)
+    zs = sr.zones(cfg)
+    assert sr.replay(rows, lambda k: frames[k], zs, FPS, on=False), "OFF sees the motion either way"
+    on = sr.replay(rows, lambda k: frames[k], zs, FPS, on=True)
+    assert bool(on) is events, "ON reaches only when the wrist is in the zone"
+
+
+def test_unquoted_clip_ids_stay_text(tmp_path: Path) -> None:
+    (tmp_path / "cfg.yaml").write_text(
+        "videos: v\nlabels: l\ncache: c\nnames: [27_1, 28_1]\nzone: {y: [0.3, 0.5], bays: 8}\n"
+    )
+    cfg = sr.Config.load(tmp_path / "cfg.yaml")
+    assert cfg.names == ["27_1", "28_1"] and cfg.bays == 8 and cfg.y == (0.3, 0.5)
+
+
+def test_mat_labels_without_scipy_fail_with_a_clear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "scipy.io", None)
+    cfg = sr.Config(tmp_path, tmp_path, tmp_path, ["a"])
+    with pytest.raises(ImportError, match=r"scipy.*\.\[merl\]"):
+        sr.read_labels(cfg, "a")
