@@ -120,6 +120,7 @@ class Interaction(_Cfg):
     zone_types: list[ZoneType] = Field(default_factory=lambda: [ZoneType.SHELF, ZoneType.HIGH_VALUE])
     wrist_min_conf: float = Field(default=0.3, ge=0, le=1)
     hand_extend: float = Field(default=0.25, ge=0, le=1)  # hand = wrist + k * (wrist - elbow)
+    pose_wrist_extend: float = Field(default=0.0, ge=0, le=1)  # pose_wrists: hand = wrist + k*(wrist-elbow)
     pose_wrists: bool = False  # pose cameras: box + motion with the pose wrist as the hand (unvalidated)
     enter_frames: int = Field(default=2, ge=1)  # consecutive frames inside to open an interaction
     exit_frames: int = Field(default=3, ge=1)  # consecutive frames outside to close it

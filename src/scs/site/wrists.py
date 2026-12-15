@@ -14,14 +14,16 @@ EXTENDED = 0.6  # wrist-to-shoulder distance as a share of the arm's length abov
 
 
 def wrists_from_poses(
-    poses: Sequence[Pose], width: int, height: int, min_conf: float
+    poses: Sequence[Pose], width: int, height: int, min_conf: float, extend: float = 0.0
 ) -> dict[int, tuple[float, float] | None]:
-    """Per track id, the wrist of the arm held furthest out, or None if no arm is out or one is unsure."""
+    """Per track id, the wrist of the arm held furthest out, or None if no arm is out or one is unsure.
+    extend moves the hand on beyond the wrist, along the forearm, by that share of its length."""
     out: dict[int, tuple[float, float] | None] = {}
     for pose in poses:
         best, reach = None, 0.0
         for shoulder, elbow, wrist in ARMS:
             (sx, sy, sc), (ex, ey, ec), (wx, wy, wc) = (pose.keypoints[i] for i in (shoulder, elbow, wrist))
+            wx, wy = wx + extend * (wx - ex), wy + extend * (wy - ey)
             arm = math.hypot(ex - sx, ey - sy) + math.hypot(wx - ex, wy - ey)
             out_by = math.hypot(wx - sx, wy - sy)
             if min(sc, ec, wc) >= min_conf and out_by >= EXTENDED * arm and out_by > reach:

@@ -33,3 +33,8 @@ def test_the_arm_furthest_out_wins_and_each_person_gets_an_entry() -> None:
     left = {5: (100, 100, 0.9), 7: (130, 100, 0.9), 9: (160, 100, 0.9)}
     got = wrists_from_poses([pose({**OUT, **left}), pose(DOWN, track_id=2)], 640, 360, 0.3)
     assert got == {1: (220 / 640, 100 / 360), 2: None}
+
+
+def test_extend_moves_the_hand_on_along_the_forearm_and_defaults_to_the_wrist() -> None:
+    assert wrists_from_poses([pose(OUT)], 640, 360, 0.3, 0.5) == {1: (250 / 640, 100 / 360)}
+    assert wrists_from_poses([pose(OUT)], 640, 360, 0.3, 0.0) == wrists_from_poses([pose(OUT)], 640, 360, 0.3)

@@ -173,7 +173,8 @@ class LiveService:
         for k, poses in zip(asked, raw, strict=True):
             st, ref = items[k][0], items[k][1]
             st.counts["poses"] += len(poses)
-            out[k] = wrists_from_poses(poses, ref.width, ref.height, self.cfg.interaction.wrist_min_conf)
+            ic = self.cfg.interaction
+            out[k] = wrists_from_poses(poses, ref.width, ref.height, ic.wrist_min_conf, ic.pose_wrist_extend)
         return out
 
     def _poses(self, items: list[tuple[CameraState, FrameRef, Any, list[Track]]]) -> list[list[Pose]]:
