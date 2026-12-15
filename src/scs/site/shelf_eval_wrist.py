@@ -1,6 +1,7 @@
 """Opt-in ceiling for the pose-wrist hand: reruns the two-shopper eval with noisy ground-truth wrists as a
 pose model's output, and sorts every false event by cause, so what a perfect hand point cannot fix is
-measured. Not part of the shelf_eval gate: python -m scs.site.shelf_eval_wrist [sigma_px|none] [seeds...]."""
+measured. Not part of the shelf_eval gate:
+python -m scs.site.shelf_eval_wrist [--never-cleared] [sigma_px|none] [seeds...]."""
 
 from __future__ import annotations
 
@@ -20,12 +21,14 @@ SLACK_S = 0.3  # s of slack when an event is matched to a true reach
 Wrists = list[list[tuple[int, int] | None]]  # per frame, the drawn wrist (px) of each shopper
 
 
-def run_wrist(frames: list, wrists: Wrists, sigma: float | None, seed: int = 999) -> list[Event]:
+def run_wrist(
+    frames: list, wrists: Wrists, sigma: float | None, seed: int = 999, never_cleared: bool = False
+) -> list[Event]:
     """Events from the box+motion path, hands from wrists with sigma px of noise (None: the hand detector)."""
     rng = np.random.default_rng(seed)
     zones = TwoScene.zones
     det = MotionInteractionDetector("cam", zones, Interaction(), hands=hand_detector())
-    change = ShelfChange("synthetic", "cam", zones)
+    change = ShelfChange("synthetic", "cam", zones, emit_never_cleared=never_cleared)
     out: list[Event] = []
     for k, (ts, img, boxes) in enumerate(frames):
         ref = FrameRef(camera_id="cam", epoch=0, seq=k, frame_idx=k, ts=ts, width=W, height=H)
@@ -49,6 +52,7 @@ def sort_events(events: list[Event], truth: list[Truth]) -> tuple[Counter[str], 
     for e in sorted(events, key=lambda e: e.ts):
         action = e.data["action"]
         if action is None:
+            tally["unclassified"] += e.data.get("unclassified") == "never_cleared"  # counted, never scored
             continue
         end = float(e.data["t_end"])
 
@@ -79,19 +83,24 @@ def sort_events(events: list[Event], truth: list[Truth]) -> tuple[Counter[str], 
     return tally, cause
 
 
-def measure_wrist(seed: int, sigma: float | None) -> tuple[Counter[str], Counter[str]]:
+def measure_wrist(
+    seed: int, sigma: float | None, never_cleared: bool = False
+) -> tuple[Counter[str], Counter[str]]:
     wrists: Wrists = []
     frames, visits = episodes_two(seed, wrists=wrists)
-    return sort_events(run_wrist(frames, wrists, sigma), [v.truth(0.0) for v in visits])
+    events = run_wrist(frames, wrists, sigma, never_cleared=never_cleared)
+    return sort_events(events, [v.truth(0.0) for v in visits])
 
 
 if __name__ == "__main__":
-    arg = sys.argv[1] if len(sys.argv) > 1 else "4"
+    flag = "--never-cleared" in sys.argv
+    argv = [a for a in sys.argv if a != "--never-cleared"]
+    arg = argv[1] if len(argv) > 1 else "4"
     noise = None if arg == "none" else float(arg)
     total: Counter[str] = Counter()
     causes: Counter[str] = Counter()
-    for sd in [int(a) for a in sys.argv[2:]] or [21, 22, 23, 24]:
-        t, c = measure_wrist(sd, noise)
+    for sd in [int(a) for a in argv[2:]] or [21, 22, 23, 24]:
+        t, c = measure_wrist(sd, noise, flag)
         print(sd, dict(t), flush=True)
         total, causes = total + t, causes + c
     print("TOTAL", dict(total), "sigma px", noise)

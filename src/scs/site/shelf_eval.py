@@ -361,7 +361,7 @@ def run(
     motion = MotionInteractionDetector(
         "cam", zones, cfg, hands=hand_detector() if path == "motion_hand" else None
     )
-    change = ShelfChange("synthetic", "cam", zones)
+    change = ShelfChange("synthetic", "cam", zones, emit_never_cleared=cfg.emit_never_cleared)
     out: list[Event] = []
     spent: list[float] = []
     for k, (ts, img, box, kps) in enumerate(frames):

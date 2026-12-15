@@ -22,3 +22,16 @@ typed event of that stream, of any action and including `action=None` unclassifi
 `[ts, t_end]` overlap the episode widened by the 0.5 s slack. Reported per stream (production, pose wrist, either)
 and per flag setting. An event is *on an episode* by the same overlap rule; the stricter *starts in an episode*
 (its `ts` inside the widened episode) is reported next to it, because a long never_cleared event overlaps by length alone.
+
+## never_cleared events (\`Interaction.emit_never_cleared\`, off by default)
+
+A reach whose zone never cleared goes out with \`action=None\` and \`unclassified="never_cleared"\`, counted as
+\`never_cleared_emitted\`. Gates take \`--never-cleared\` (\`shelf_eval_wrist\`) so a flag-on number exists; unclassified events are
+never scored, so the flag-on gate numbers equal the flag-off ones and the count is reported beside them.
+
+On the 52 MERL episodes (8 videos) the 35 new production events overlap an episode 32 times and start inside one 30
+times. A stationary-body rule (suppress when the person box moved less than T of its width and no confident pose wrist
+was in the zone) was measured and rejected: confident wrists are in the zone for almost no new event, real ones included,
+so the rule reduces to "box stationary", which removes real events first (T=0.1 removes 8 events, all on an episode, none
+of the off-episode ones; T=0.2 drops untouched-episode coverage from 5 to 3). Box movement and wrist-to-zone distance
+overlap between the 30_2 standing-shopper events and real ones, so neither separates them.
