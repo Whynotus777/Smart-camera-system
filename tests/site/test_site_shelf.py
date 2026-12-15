@@ -856,3 +856,19 @@ def test_a_region_already_changed_in_a_trail_that_starts_after_the_reach_did_is_
     assert late[2] == both[2]  # slot 2 was already restocked when the crops began: it may be this reach's own
     early = classify(view(gap), view(taken), mask, MARGIN, [(0.9, view(gap), None), *rest], first, other)
     assert early[2] < 0.7 * both[2]  # the crops cover the whole reach: slot 2 is seen changing in the other's
+
+
+def test_a_brief_rescued_tail_with_a_share_near_the_threshold_is_not_a_typed_event() -> None:
+    z, change = ZONES[0].id, ShelfChange("store-x", "cam", ZONES)
+    data = {"t_end": 1.4, "needs_change": True, "rescued_gap_s": 0.3}
+    tail = reach_event(z).model_copy(update={"ts": 1.0, "data": data})
+    x0, y0, _, _ = zone_rect(ZONES[0], 640, 360)
+    marked = _shelf_frame(FULL)
+    marked[y0 + 20 : y0 + 38, x0 + 30 : x0 + 50] = 0  # a patch about 1.5% of the zone changes: past TOUCH_MAX
+    seen: list[str | None] = []
+    frames = [(_shelf_frame(FULL), False, None)] * 8 + [(marked, True, None)] * 3 + [(marked, True, tail)]
+    frames += [(marked, False, None)] * 8
+    for k, (img, busy, closed) in enumerate(frames):
+        out = change.update(img, {z} if busy else set(), [closed] if closed else [], ts=k * 0.1)
+        seen += [e.data["action"] for e in out]
+    assert seen == [] and change.dropped.get((z, "weak_touch")) == 1

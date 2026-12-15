@@ -51,6 +51,8 @@ DIFF_LEVEL = 30  # grey levels a pixel must change by to count as changed (after
 TOUCH_MAX = 0.010  # changed share of the zone below which nothing was moved
 # a rescued reach may be a touch only if it began this long after the previous one ended
 RESCUED_TOUCH_GAP_S = 1.0
+TAIL_MAX_S = 0.6  # s a rescued reach may last and still be the tail of a split one
+TAIL_SHARE = 2 * TOUCH_MAX  # changed share a tail must reach to be read as moving an item
 SETTLE_FRAMES = 3  # quiet frames after a reach before the after-crop is taken
 SPLIT_GAP_S = 0.5  # s after a reach closes in which the same person's next is its tail
 INTRUSION_MAX = 0.01  # share of the context ring that may change before a crop counts as holding a person
@@ -526,6 +528,9 @@ class ShelfChange:
     ) -> Event | None:
         own = (e.ts, float(e.data.get("t_end", e.ts)))
         action, conf, changed = classify(before, after, mask, MARGIN, trail, own, others)
+        tail = "rescued_gap_s" in e.data and own[1] - own[0] <= TAIL_MAX_S
+        if tail and action != "touch" and changed < TAIL_SHARE:  # a brief tail near the threshold: a touch
+            action, conf = "touch", 0.5
         apart = e.data.get("rescued_gap_s", 0.0) >= RESCUED_TOUCH_GAP_S  # a separate visit, not a split tail
         if e.data.get("needs_change") and action == "touch" and not ("rescued_gap_s" in e.data and apart):
             self.drop(z.id, "weak_touch")
