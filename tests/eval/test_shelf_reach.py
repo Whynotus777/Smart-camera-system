@@ -1,0 +1,85 @@
+"""Checks the shelf-reach eval tool: label episodes, scoring, config loading, cached rows and a replay."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from eval import shelf_reach as sr
+from scs.contracts import FrameRef, Pose, Track
+
+W, H, FPS = 320, 240, 30.0
+
+
+def config(tmp: Path, **extra: object) -> sr.Config:
+    (tmp / "labels").mkdir(exist_ok=True)
+    (tmp / "labels" / "a.json").write_text(json.dumps({"intervals": [[1.0, 2.0], [2.5, 3.0], [9.0, 10.0]]}))
+    body = {
+        "videos": "v",
+        "labels": "labels",
+        "cache": "c",
+        "names": ["a"],
+        "zone": {"y": [0.0, 0.4], "bays": 4},
+    }
+    (tmp / "cfg.yaml").write_text(json.dumps(body | extra))
+    return sr.Config.load(tmp / "cfg.yaml")
+
+
+def test_episodes_merge_close_intervals_and_cut_at_until() -> None:
+    iv = [(9.0, 10.0), (1.0, 2.0), (2.5, 3.0)]
+    assert sr.episodes(iv, 1.0) == [(1.0, 3.0), (9.0, 10.0)]
+    assert sr.episodes(iv, 1.0, until=5.0) == [(1.0, 3.0)]
+    assert sr.episodes(iv, 0.1) == [(1.0, 2.0), (2.5, 3.0), (9.0, 10.0)]
+
+
+def test_score_counts_episodes_found_and_events_on_episodes() -> None:
+    eps = [(1.0, 3.0), (9.0, 10.0)]
+    spans = [(1.2, 1.5), (3.4, 3.6), (5.0, 5.2)]
+    got = sr.score(spans, eps, slack=0.5)
+    assert got == {"episodes": 2, "found": 1, "events": 3, "on_episode": 2}
+
+
+def test_config_resolves_paths_zone_and_labels(tmp_path: Path) -> None:
+    cfg = config(tmp_path, video_pattern="{name}_crop.mp4")
+    assert cfg.videos == tmp_path / "v" and cfg.video_pattern == "{name}_crop.mp4"
+    assert cfg.y == (0.0, 0.4) and cfg.bays == 4
+    zs = sr.zones(cfg)
+    assert [z.id for z in zs] == ["bay0", "bay1", "bay2", "bay3"]
+    assert all({y for _, y in z.polygon} == {0.0, 0.4} for z in zs)
+    assert sr.read_labels(cfg, "a") == [(1.0, 2.0), (2.5, 3.0), (9.0, 10.0)]
+
+
+class FakePoses:
+    """An estimator that returns one fixed COCO17 skeleton per track."""
+
+    def estimate(self, frame: FrameRef, image: object, tracks: list[Track]) -> list[Pose]:
+        kp = [(float(i), 1.0, 0.9) for i in range(17)]
+        return [Pose(frame=frame, track_id=t.track_id, model_id="fake", keypoints=kp) for t in tracks]
+
+
+def test_build_rows_keeps_only_body_keypoints_and_stable_ids() -> None:
+    frames = [(k, np.zeros((H, W, 3), np.uint8)) for k in (0, 6, 12)]
+    rows = sr.build_rows(frames, lambda _img: [(10.0, 10.0, 60.0, 120.0)], FakePoses(), FPS)
+    assert [r["ids"] for r in rows] == [[1], [1], [1]]
+    assert (rows[0]["w"], rows[0]["h"]) == (W, H)
+    stored = rows[0]["kps"]["1"]
+    assert len(stored) == 12 and stored[0][0] == 5.0 and stored[-1][0] == 16.0
+
+
+def test_replay_off_and_on_run_on_cached_rows() -> None:
+    cfg = sr.Config(Path("."), Path("."), Path("."), ["a"], y=(0.0, 0.4), bays=1)
+    rows, frames = [], []
+    for k in range(60):
+        img = np.full((H, W, 3), 90, np.uint8)
+        if 20 <= k < 40:
+            img[10:50, 140:200] = 255 * (k % 2)  # a flickering block: steady in-zone motion
+        frames.append(img)
+        rows.append({"k": k, "w": W, "h": H, "ids": [1], "boxes": [[120.0, 40.0, 200.0, 230.0]], "kps": {}})
+    zs = sr.zones(cfg)
+    off = sr.replay(rows, lambda k: frames[k], zs, FPS, on=False)
+    on = sr.replay(rows, lambda k: frames[k], zs, FPS, on=True)
+    assert off, "the box+motion path must see a block entering the zone"
+    assert sr.score(off, [(0.6, 1.4)], 0.5)["found"] == 1
+    assert on == off, "with no pose wrists the ON path falls back to the OFF behaviour"
