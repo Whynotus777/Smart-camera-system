@@ -1,75 +1,123 @@
-"""Reads a LiveService shadow log and prints how far the pose-wrist stream agrees with production's:
-agreement, events only in one stream and per-zone counts (python -m eval.shadow_compare LOG)."""
+"""Reads a LiveService shadow log and prints how far the pose-wrist stream agrees with production's, for reach
+and typed events, per zone rule: same zone, adjacent bay, or time only (python -m eval.shadow_compare LOG)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-Event = dict[str, Any]  # {"stream", "camera", "zone", "track", "ts", "t_end"} as logged
+Event = dict[str, Any]  # {"stream", "kind", "camera", "zone", "track", "ts", "t_end"[, "action"]} as logged
+Streams = dict[str, list[Event]]
 
 
-def parse(lines: Iterable[str]) -> dict[str, list[Event]]:
-    """The shadow events of a log by stream, in time order; any other line is ignored."""
-    out: dict[str, list[Event]] = {"production": [], "pose_wrist": []}
+def parse(lines: Iterable[str]) -> dict[str, Streams]:
+    """The shadow events of a log by kind (reach, typed) and stream, in time order; other lines are ignored.
+    A line with no kind is a reach."""
+    out: dict[str, Streams] = {}
     for line in lines:
         head, sep, tail = line.partition("shadow {")
-        if sep and (event := json.loads("{" + tail)).get("stream") in out:
-            out[event["stream"]].append(event)
-    return {s: sorted(es, key=lambda e: e["ts"]) for s, es in out.items()}
+        if sep and (event := json.loads("{" + tail)).get("stream") in ("production", "pose_wrist"):
+            kind = event.get("kind", "reach")
+            out.setdefault(kind, {"production": [], "pose_wrist": []})[event["stream"]].append(event)
+    return {k: {s: sorted(es, key=lambda e: e["ts"]) for s, es in v.items()} for k, v in out.items()}
 
 
-def pair(production: Sequence[Event], shadow: Sequence[Event], slack: float) -> tuple[int, int, int]:
-    """(agreed, only production, only shadow): each production event takes the first free shadow event on
-    its camera and zone that overlaps it within slack seconds."""
+def bay(zone: str) -> tuple[str, int | None]:
+    """A zone id split into its name and trailing bay number: shelf_3 is ('shelf_', 3)."""
+    m = re.fullmatch(r"(.*?)(\d+)", zone)
+    return (m[1], int(m[2])) if m else (zone, None)
+
+
+def near(a: str, b: str, bays: int | None) -> bool:
+    """Same zone, or (bays > 0) the same name within that many bay numbers, or (None) any zone."""
+    if bays is None or a == b:
+        return True
+    (name_a, n_a), (name_b, n_b) = bay(a), bay(b)
+    return n_a is not None and n_b is not None and name_a == name_b and abs(n_a - n_b) <= bays
+
+
+def pair(
+    production: Sequence[Event],
+    shadow: Sequence[Event],
+    slack: float,
+    bays: int | None = 0,
+    same_action: bool = True,
+) -> tuple[int, int, int]:
+    """(agreed, only production, only shadow): one-to-one, on the same camera, overlapping within slack
+    seconds, and (same_action) with the same action. bays=0 wants the same zone, bays=n a zone within n
+    bays, None any zone; closer zones are matched first, so a looser rule never agrees on fewer."""
     free = list(shadow)
-    agreed = 0
-    for p in production:
-        hit = next(
-            (
-                s
-                for s in free
-                if (s["camera"], s["zone"]) == (p["camera"], p["zone"])
-                and s["ts"] <= p["t_end"] + slack
-                and s["t_end"] >= p["ts"] - slack
-            ),
-            None,
-        )
-        if hit is not None:
-            free.remove(hit)
-            agreed += 1
-    return agreed, len(production) - agreed, len(free)
+    todo = list(production)
+    for reach in [0, *range(1, bays + 1)] if bays else [0] if bays == 0 else [0, 1, None]:
+        for p in list(todo):
+            hit = next(
+                (
+                    s
+                    for s in free
+                    if s["camera"] == p["camera"]
+                    and near(p["zone"], s["zone"], reach)
+                    and (not same_action or s.get("action") == p.get("action"))
+                    and s["ts"] <= p["t_end"] + slack
+                    and s["t_end"] >= p["ts"] - slack
+                ),
+                None,
+            )
+            if hit is not None:
+                free.remove(hit)
+                todo.remove(p)
+    return len(production) - len(todo), len(todo), len(free)
 
 
-def report(streams: dict[str, list[Event]], slack: float = 0.5) -> str:
-    """Agreement overall and per camera zone, as text."""
+def table(rows: list[tuple[str, tuple[int, int, int]]]) -> list[str]:
+    """One line per rule: what agreed, what only one stream had, and agreement over everything seen."""
+    out = ["rule | agreed | only production | only pose wrist | agreement"]
+    for name, (agreed, only_p, only_s) in rows:
+        union = agreed + only_p + only_s
+        pct = 100 * agreed / max(1, union)
+        out.append(f"{name} | {agreed} | {only_p} | {only_s} | {agreed}/{union} ({pct:.0f}%)")
+    return out
+
+
+def section(kind: str, streams: Streams, slack: float, bays: int) -> list[str]:
+    """One kind's counts, its agreement under each zone rule and its per-zone (and per-action) counts."""
     prod, shadow = streams["production"], streams["pose_wrist"]
-    zones = sorted({(e["camera"], e["zone"]) for e in prod + shadow})
-    rows = []
-    for cam, zone in zones:
+    rules = [("same zone", 0), (f"adjacent bay (+-{bays})", bays), ("time only", None)]
+    rows = [(name, pair(prod, shadow, slack, tol)) for name, tol in rules]
+    if kind == "typed":
+        rows.append(("time only, any action", pair(prod, shadow, slack, None, same_action=False)))
+    out = [f"== {kind} | production {len(prod)} | pose wrist {len(shadow)} | slack {slack}s", *table(rows)]
+    out.append("zone | production | pose wrist | agreed | only production | only pose wrist")
+    for cam, zone in sorted({(e["camera"], e["zone"]) for e in prod + shadow}):
         p = [e for e in prod if (e["camera"], e["zone"]) == (cam, zone)]
         s = [e for e in shadow if (e["camera"], e["zone"]) == (cam, zone)]
-        rows.append((f"{cam}/{zone}", len(p), len(s), *pair(p, s, slack)))
-    agreed, only_p, only_s = pair(prod, shadow, slack)
-    union = agreed + only_p + only_s
-    head = [
-        f"production {len(prod)} | pose wrist {len(shadow)} | slack {slack}s",
-        f"agreement {agreed}/{union} ({100 * agreed / max(1, union):.0f}%)",
-        f"only in production {only_p} | only in pose wrist {only_s}",
-        "zone | production | pose wrist | agreed | only production | only pose wrist",
-    ]
-    return "\n".join(head + [f"{z} | {p} | {s} | {a} | {op} | {os}" for z, p, s, a, op, os in rows])
+        out.append(f"{cam}/{zone} | {len(p)} | {len(s)} | " + " | ".join(map(str, pair(p, s, slack))))
+    if kind == "typed":
+        counts = {st: Counter(str(e.get("action")) for e in es) for st, es in streams.items()}
+        out.append("action | production | pose wrist")
+        out += [
+            f"{a} | {counts['production'][a]} | {counts['pose_wrist'][a]}"
+            for a in sorted(counts["production"] | counts["pose_wrist"])
+        ]
+    return out
+
+
+def report(kinds: dict[str, Streams], slack: float = 0.5, bays: int = 1) -> str:
+    """Every kind's section, as text."""
+    return "\n".join(line for k in sorted(kinds) for line in section(k, kinds[k], slack, bays))
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("log", type=Path)
     ap.add_argument("--slack", type=float, default=0.5, help="s two events may be apart and still agree")
+    ap.add_argument("--bays", type=int, default=1, help="how many bays apart still counts as adjacent")
     args = ap.parse_args(argv)
-    print(report(parse(args.log.read_text().splitlines()), args.slack))
+    print(report(parse(args.log.read_text().splitlines()), args.slack, args.bays))
     return 0
 
 
