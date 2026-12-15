@@ -54,6 +54,7 @@ class CameraState:
     dwell: ZoneDwell
     wrists: bool = False  # the hand comes from the pose model's wrist (motion path only)
     shadow: MotionInteractionDetector | None = None  # pose-wrist path: logged, never emitted
+    shadow_change: ShelfChange | None = None  # its own typed events, classified in line, never emitted
     epoch: int = -1
     next_ts: float = -math.inf
     counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(COUNTERS, 0))
@@ -82,6 +83,7 @@ class LiveService:
         ic = self.cfg.interaction
         posed = cam.pose and self.estimator is not None
         pose_on = posed and not ic.pose_wrists  # no pose, or only for the wrist: box + motion
+        shadowed = ic.shadow_wrists and self.estimator is not None and not ic.pose_wrists
         return CameraState(
             cam,
             1.0 / self.cfg.profile(cam).main_stream.fps,
@@ -92,8 +94,9 @@ class LiveService:
             ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version, pool=self.shelf_pool),
             ZoneDwell(cam.camera_id, zones, epoch),
             wrists=posed and ic.pose_wrists,
-            shadow=MotionInteractionDetector(cam.camera_id, zones, ic, epoch)
-            if ic.shadow_wrists and self.estimator is not None and not ic.pose_wrists
+            shadow=MotionInteractionDetector(cam.camera_id, zones, ic, epoch) if shadowed else None,
+            shadow_change=ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version)
+            if shadowed
             else None,
         )
 
@@ -139,23 +142,23 @@ class LiveService:
         for (st, ref, img, tracks), wrists in zip(moving, self._wrists(moving), strict=True):
             assert st.motion is not None
             closed = st.motion.update(ref, img, tracks, wrists if st.wrists else None)
-            self._shadow(st, ref, img, tracks, wrists, closed)
-            events += st.change.update(
-                img, st.motion.busy, closed, ts=ref.ts, people=person_boxes(tracks, ref)
-            )
+            typed = st.change.update(img, st.motion.busy, closed, ts=ref.ts, people=person_boxes(tracks, ref))
+            events += typed
+            self._shadow(st, ref, img, tracks, wrists, closed, typed)
         shadowed = [item for item in posed if item[0].shadow is not None]
         seen = {item[1].camera_id: w for item, w in zip(shadowed, self._wrists(shadowed), strict=True)}
         for (st, ref, img, tracks), poses in zip(posed, self._poses(posed), strict=True):
             assert st.shelf is not None
             closed = st.shelf.update(ref, poses, tracks)
-            self._shadow(st, ref, img, tracks, seen.get(ref.camera_id), closed)
-            events += st.change.update(
+            typed = st.change.update(
                 img,
                 {zid for (_, zid) in st.shelf.visits},
                 closed,
                 covered_zones(st.cam.zones, tracks, ref),
                 ref.ts,
             )
+            events += typed
+            self._shadow(st, ref, img, tracks, seen.get(ref.camera_id), closed, typed)
         self.commit(events)
         return events
 
@@ -167,26 +170,49 @@ class LiveService:
         tracks: list[Track],
         wrists: dict[int, tuple[float, float] | None] | None,
         production: list[Event],
+        typed: list[Event],
     ) -> None:
-        """Runs the pose-wrist reach path on the frame production just saw and logs both streams, anonymous
-        track ids only. It changes nothing production emits; any failure switches it off for the camera."""
-        if st.shadow is None:
+        """Runs the pose-wrist reach path, and its touch, pickup and put_back events, on the frame production
+        just saw and logs both streams, anonymous track ids only. It changes nothing production emits; any
+        failure switches it off for the camera."""
+        if st.shadow is None or st.shadow_change is None:
             return
         try:
             shadow = st.shadow.update(ref, img, tracks, wrists)
+            shadow_typed = st.shadow_change.update(
+                img, st.shadow.busy, shadow, ts=ref.ts, people=person_boxes(tracks, ref)
+            )
         except Exception:  # noqa: BLE001 (a shadow fault must never reach production)
             logger.warning("shadow path failed, switched off for %s", ref.camera_id, exc_info=True)
-            st.shadow = None
+            st.shadow = st.shadow_change = None
             return
-        LiveService._log_shadow(production, shadow)
+        LiveService._log_shadow(production, shadow, typed, shadow_typed)
 
     @staticmethod
-    def _log_shadow(production: Sequence[Event], shadow: Sequence[Event]) -> None:
-        """One json line per reach event, labelled with the stream it came from."""
-        for stream, events in (("production", production), ("pose_wrist", shadow)):
+    def _log_shadow(
+        production: Sequence[Event],
+        shadow: Sequence[Event],
+        production_typed: Sequence[Event] = (),
+        shadow_typed: Sequence[Event] = (),
+    ) -> None:
+        """One json line per reach or typed event: its stream, its kind and, for a typed one, its action."""
+        for stream, kind, events in (
+            ("production", "reach", production),
+            ("pose_wrist", "reach", shadow),
+            ("production", "typed", production_typed),
+            ("pose_wrist", "typed", shadow_typed),
+        ):
             for e in events:
-                line = {"stream": stream, "camera": e.camera_id, "zone": e.zone_id, "track": e.track_id}
-                logger.info("shadow %s", json.dumps(line | {"ts": e.ts, "t_end": e.data.get("t_end", e.ts)}))
+                line: dict[str, Any] = {
+                    "stream": stream,
+                    "kind": kind,
+                    "camera": e.camera_id,
+                    "zone": e.zone_id,
+                }
+                line |= {"track": e.track_id, "ts": e.ts, "t_end": e.data.get("t_end", e.ts)}
+                if kind == "typed":
+                    line["action"] = e.data.get("action")
+                logger.info("shadow %s", json.dumps(line))
 
     def _wrists(
         self, items: list[tuple[CameraState, FrameRef, Any, list[Track]]]
@@ -254,13 +280,15 @@ class LiveService:
     def _closing(st: CameraState) -> list[Event]:
         """Reconnect or shutdown: every open reach and dwell closes; reaches cut short have no after-view."""
         reaches = (st.shelf.flush() if st.shelf else []) + (st.motion.flush() if st.motion else [])
-        if st.shadow is not None:
+        typed = st.change.flush(reaches)
+        if st.shadow is not None and st.shadow_change is not None:
             try:
-                LiveService._log_shadow(reaches, st.shadow.flush())
+                closed = st.shadow.flush()
+                LiveService._log_shadow(reaches, closed, typed, st.shadow_change.flush(closed))
             except Exception:  # noqa: BLE001 (a shadow fault must never reach production)
                 logger.warning("shadow flush failed, switched off for %s", st.cam.camera_id, exc_info=True)
-                st.shadow = None
-        return st.change.flush(reaches) + st.dwell.flush()
+                st.shadow = st.shadow_change = None
+        return typed + st.dwell.flush()
 
     def _take_unresolved(self, camera: str, st: CameraState) -> None:
         for (zone, reason), n in st.change.dropped.items():

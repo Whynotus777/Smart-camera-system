@@ -208,25 +208,58 @@ def test_a_failing_pose_model_leaves_the_shadow_running_as_the_motion_path(cfg, 
     assert st.shadow is not None
 
 
-def test_shadow_lines_carry_only_anonymous_ids_and_times(cfg, tmp_path, caplog):
-    ev = SimpleNamespace(camera_id="cam01", zone_id="s1", track_id=7, ts=1.5, data={"t_end": 2.0})
-    st = shadow_service(cfg, tmp_path, FakeEstimator()).cams["cam01"]
-    st.shadow = SimpleNamespace(update=lambda *_a: [ev])
-    with caplog.at_level(logging.INFO):
-        LiveService._shadow(st, ref(1.5), None, [], None, [ev])
-    lines = [
+def shadow_lines(caplog):  # noqa: ANN001, ANN201
+    return [
         json.loads(r.getMessage().split(" ", 1)[1])
         for r in caplog.records
         if r.getMessage().startswith("shadow ")
     ]
-    assert {line["stream"] for line in lines} == {"production", "pose_wrist"}
-    assert all(set(line) == {"stream", "camera", "zone", "track", "ts", "t_end"} for line in lines)
+
+
+def test_shadow_lines_carry_only_anonymous_ids_times_and_the_typed_action(cfg, tmp_path, caplog):
+    ev = SimpleNamespace(camera_id="cam01", zone_id="s1", track_id=7, ts=1.5, data={"t_end": 2.0})
+    typed = SimpleNamespace(camera_id="cam01", zone_id="s1", track_id=7, ts=2.5, data={"action": "pickup"})
+    st = shadow_service(cfg, tmp_path, FakeEstimator()).cams["cam01"]
+    st.shadow = SimpleNamespace(update=lambda *_a: [ev], busy=set())
+    st.shadow_change = SimpleNamespace(update=lambda *_a, **_k: [typed])
+    with caplog.at_level(logging.INFO):
+        LiveService._shadow(st, ref(1.5), None, [], None, [ev], [typed])
+    lines = shadow_lines(caplog)
+    assert {(x["stream"], x["kind"]) for x in lines} == {
+        (s, k) for s in ("production", "pose_wrist") for k in ("reach", "typed")
+    }
+    keys = {"stream", "kind", "camera", "zone", "track", "ts", "t_end"}
+    assert all(set(x) == keys | ({"action"} if x["kind"] == "typed" else set()) for x in lines)
+    assert {x["action"] for x in lines if x["kind"] == "typed"} == {"pickup"}
+
+
+def test_a_failing_shadow_classifier_switches_the_shadow_off_and_production_carries_on(
+    cfg, tmp_path, caplog, monkeypatch
+):
+    base, _ = service(cfg, EventLog(tmp_path / "e.sqlite"))
+    svc = shadow_service(cfg, tmp_path, FakeEstimator())
+
+    def boom(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise RuntimeError("classifier bug")
+
+    monkeypatch.setattr(svc.cams["cam01"].shadow_change, "update", boom)
+    with caplog.at_level(logging.WARNING):
+        assert stored(svc) == stored(base)
+    cam = svc.cams["cam01"]
+    assert cam.shadow is None and cam.shadow_change is None and "switched off" in caplog.text
+
+
+def test_the_shadow_classifies_in_line_and_never_borrows_the_production_pool(cfg, tmp_path):
+    st = shadow_service(cfg, tmp_path, FakeEstimator()).cams["cam01"]
+    assert st.shadow_change is not None and st.shadow_change.pool is None and st.change.pool is not None
 
 
 def test_closing_a_camera_logs_the_shadow_reaches_still_open(cfg, tmp_path, caplog):
     ev = SimpleNamespace(camera_id="cam01", zone_id="s1", track_id=7, ts=1.5, data={"t_end": 2.0})
     st = shadow_service(cfg, tmp_path, FakeEstimator()).cams["cam01"]
     st.shadow = SimpleNamespace(flush=lambda: [ev])
+    st.shadow_change = SimpleNamespace(flush=lambda *_a: [ev])
     with caplog.at_level(logging.INFO):
         LiveService._closing(st)
-    assert '"stream": "pose_wrist"' in caplog.text and st.shadow is not None
+    assert {x["kind"] for x in shadow_lines(caplog) if x["stream"] == "pose_wrist"} == {"reach", "typed"}
+    assert st.shadow is not None
