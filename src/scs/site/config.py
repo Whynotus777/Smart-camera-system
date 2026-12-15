@@ -123,6 +123,7 @@ class Interaction(_Cfg):
     pose_wrist_extend: float = Field(default=0.0, ge=0, le=1)  # pose_wrists: hand = wrist + k*(wrist-elbow)
     still_pose_frames: int = Field(default=0, ge=0)  # frames at 10 fps a pose wrist held in a zone is a touch
     shadow_wrists: bool = False  # log the pose-wrist reaches beside production's
+    shadow_merge_held_s: float = Field(default=0.0, ge=0)  # shadow only: join typed events this far apart
     pose_wrists: bool = False  # pose cameras: box + motion with the pose wrist as the hand (unvalidated)
     enter_frames: int = Field(default=2, ge=1)  # consecutive frames inside to open an interaction
     exit_frames: int = Field(default=3, ge=1)  # consecutive frames outside to close it

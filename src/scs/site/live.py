@@ -35,6 +35,7 @@ from scs.perception.pose_smooth import LivePoseSmoother
 from scs.site.config import StoreCamera, StoreConfig
 from scs.site.eventlog import EventLog
 from scs.site.interaction import ShelfInteractionDetector, ZoneDwell
+from scs.site.shadow_merge import HeldMerge
 from scs.site.shelf import MotionInteractionDetector, ShelfChange, covered_zones, person_boxes
 from scs.site.wrists import wrists_from_poses
 
@@ -55,6 +56,7 @@ class CameraState:
     wrists: bool = False  # the hand comes from the pose model's wrist (motion path only)
     shadow: MotionInteractionDetector | None = None  # pose-wrist path: logged, never emitted
     shadow_change: ShelfChange | None = None  # its own typed events, classified in line, never emitted
+    merge: HeldMerge | None = None  # joins the shadow's split typed events (shadow_merge_held_s > 0)
     epoch: int = -1
     next_ts: float = -math.inf
     counts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(COUNTERS, 0))
@@ -97,6 +99,9 @@ class LiveService:
             shadow=MotionInteractionDetector(cam.camera_id, zones, ic, epoch) if shadowed else None,
             shadow_change=ShelfChange(self.cfg.site_id, cam.camera_id, zones, cam.zones_version)
             if shadowed
+            else None,
+            merge=HeldMerge(ic.shadow_merge_held_s, zones)
+            if shadowed and ic.shadow_merge_held_s > 0
             else None,
         )
 
@@ -182,6 +187,9 @@ class LiveService:
             shadow_typed = st.shadow_change.update(
                 img, st.shadow.busy, shadow, ts=ref.ts, people=person_boxes(tracks, ref)
             )
+            if st.merge is not None:
+                st.merge.see(ref.ts, wrists)
+                shadow_typed = st.merge.push(ref.ts, shadow_typed)
         except Exception:  # noqa: BLE001 (a shadow fault must never reach production)
             logger.warning("shadow path failed, switched off for %s", ref.camera_id, exc_info=True)
             st.shadow = st.shadow_change = None
@@ -284,7 +292,10 @@ class LiveService:
         if st.shadow is not None and st.shadow_change is not None:
             try:
                 closed = st.shadow.flush()
-                LiveService._log_shadow(reaches, closed, typed, st.shadow_change.flush(closed))
+                held = st.shadow_change.flush(closed)
+                if st.merge is not None:
+                    held = st.merge.push(math.inf, held) + st.merge.flush()
+                LiveService._log_shadow(reaches, closed, typed, held)
             except Exception:  # noqa: BLE001 (a shadow fault must never reach production)
                 logger.warning("shadow flush failed, switched off for %s", st.cam.camera_id, exc_info=True)
                 st.shadow = st.shadow_change = None
