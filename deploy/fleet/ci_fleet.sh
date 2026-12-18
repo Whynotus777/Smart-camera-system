@@ -31,6 +31,28 @@ EOF
 deploy/fleet/install.sh --dry-run --config "$W/fleet.yaml" | tee "$W/dry.log"
 grep -q 'enable --now scs-fleet-monitor.service scs-fleet-dashboard.service' "$W/dry.log" || die "dry run did not plan both units"
 
+grep -q 'alerts               0 active' "$W/dry.log" || die "dry run did not report alerts 0 active"
+grep -q 'WARNING:' "$W/dry.log" && die "dry run warned about alerts with no persisted state"
+
+echo "==> install.sh --dry-run with a persisted unreachable-store alert"
+mkdir -p "$W/persist"
+cat > "$W/persist/fleet.yaml" <<EOF
+stores:
+  - store_id: mock-store
+    url: http://127.0.0.1:$MOCK_PORT
+state_path: $W/persist/state.json
+EOF
+echo '{"since": {"mock-down|unreachable": 1}, "alerted": ["mock-down|unreachable"]}' > "$W/persist/state.json"
+deploy/fleet/install.sh --dry-run --config "$W/persist/fleet.yaml" > "$W/persist.log" || die "dry run failed on a valid config with a persisted alert"
+python3 - "$W/persist.log" <<'EOF' || die "dry run did not surface the persisted alert before enabling units"
+import sys
+out = open(sys.argv[1]).read()
+alert, warn, enable = "! mock-down: unreachable still active", "WARNING: 1 active fleet alert(s) persisted", "enable --now"
+assert alert in out and warn in out and enable in out, out
+assert out.index(alert) < out.index(enable) and out.index(warn) < out.index(enable), out
+EOF
+echo "install dry run: persisted mock-down unreachable alert shown before enable --now, exit 0"
+
 echo "==> mock store on 127.0.0.1:$MOCK_PORT"
 cat > "$W/mock.py" <<'EOF'
 import json, sys

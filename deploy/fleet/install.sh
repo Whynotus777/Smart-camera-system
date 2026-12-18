@@ -30,7 +30,15 @@ run() { if [[ $DRY == 1 ]]; then printf '+ %s\n' "$*"; else "$@"; fi; }
 if [[ $DRY == 0 && $EUID -ne 0 ]]; then die "run as root (sudo), or use --dry-run"; fi
 
 echo "==> checking $CONFIG"
-(cd "$REPO" && "$PYTHON" -m scs.site fleet-preflight "$CONFIG") || die "fleet-preflight failed for $CONFIG"
+if ! PRE=$(cd "$REPO" && "$PYTHON" -m scs.site fleet-preflight "$CONFIG" 2>&1); then
+  printf '%s\n' "$PRE"
+  die "fleet-preflight failed for $CONFIG"
+fi
+printf '%s\n' "$PRE"
+ACTIVE=$(printf '%s\n' "$PRE" | grep -c 'still active' || true)
+if [[ $ACTIVE -gt 0 ]]; then  # informational: persisted alerts never block the install
+  echo "==> WARNING: $ACTIVE active fleet alert(s) persisted from the last monitor run; continuing install"
+fi
 
 id scs &>/dev/null || run useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin scs
 run install -d -o scs -g scs -m 0750 "$STATE_DIR"
