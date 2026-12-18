@@ -302,8 +302,15 @@ def cmd_fleet_preflight(a: argparse.Namespace) -> int:
     rep = fleet_preflight(a.config, a.live)
     if a.out:
         Path(a.out).write_text(json.dumps(rep, indent=1))
+    if a.json:
+        print(json.dumps(rep, indent=1))
+        return 0 if rep["passed"] else 1
     for c in rep["checks"]:
         print(f"  {c['check']:20s} {c['result']:4s} {c['detail']}")
+    alerts = rep["alerts"]
+    print(f"  {'alerts':20s} {len(alerts)} active" + (":" if alerts else ""))
+    for al in alerts:
+        print(f"    ! {al.get('store_id')}: {al.get('key')} still active")
     return 0 if rep["passed"] else 1
 
 
@@ -393,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     fp.add_argument("config")
     fp.add_argument("--live", action="store_true", help="also probe each store's /healthz once")
     fp.add_argument("--out", help="write the scs.fleet_preflight/1 JSON here")
+    fp.add_argument("--json", action="store_true", help="print the scs.fleet_preflight/1 JSON with alerts")
     fp.set_defaults(fn=cmd_fleet_preflight)
     a = ap.parse_args(argv)
     return int(a.fn(a))

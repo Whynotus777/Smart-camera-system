@@ -1,8 +1,10 @@
 """Preflight of a central fleet config before bring-up: store ids, status URLs, poll and backlog settings,
-snapshot directory, and with live=True one /healthz probe per store, reported as scs.fleet_preflight/1."""
+snapshot directory, the alerts still active in the monitor's snapshot or state, and with live=True one
+/healthz probe per store, reported as scs.fleet_preflight/1."""
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,30 @@ def snapshot_dir(path: Any) -> dict[str, Any]:
     return check("summary_path", bad, "parent directory exists and is writable")
 
 
+DEPLOYED_DIR = Path("/var/lib/scs-fleet")  # where the systemd units and compose stack keep state and snapshot
+
+
+def active_alerts(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fired, unresolved alerts: from the monitor's snapshot if it lists them, else from its state file."""
+    snap = Path(raw.get("summary_path") or DEPLOYED_DIR / "summary.json")
+    try:
+        alerts = json.loads(snap.read_text()).get("alerts")
+        if isinstance(alerts, list):
+            return [a for a in alerts if isinstance(a, dict)]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        st = json.loads(Path(raw.get("state_path") or DEPLOYED_DIR / "state.json").read_text())
+        since = st.get("since", {})
+        return [
+            {"store_id": k.split("|", 1)[0] if "|" in k else "fleet", "key": k.split("|", 1)[-1],
+             "since": since.get(k)}
+            for k in sorted(st.get("alerted", []))
+        ]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
 def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
     """Validate the fleet config; errors fail, unreachable stores in the live probe only warn."""
     try:
@@ -42,7 +68,7 @@ def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
     except (OSError, yaml.YAMLError) as e:
         raw, err = None, f"cannot read config ({type(e).__name__})"
     if not isinstance(raw, dict):
-        return {"schema": SCHEMA, "checks": [check("config", [err], "")], "passed": False}
+        return {"schema": SCHEMA, "checks": [check("config", [err], "")], "passed": False, "alerts": []}
     stores: list[Any] = raw["stores"] if isinstance(raw.get("stores"), list) else []
     ids = [s.get("store_id") if isinstance(s, dict) else None for s in stores]
     bad_ids = [] if stores else ["no stores"]
@@ -96,4 +122,9 @@ def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
                 "warn",
             )
         )
-    return {"schema": SCHEMA, "checks": checks, "passed": all(c["result"] != "fail" for c in checks)}
+    return {
+        "schema": SCHEMA,
+        "checks": checks,
+        "passed": all(c["result"] != "fail" for c in checks),
+        "alerts": active_alerts(raw),  # informational: an active alert never fails preflight
+    }

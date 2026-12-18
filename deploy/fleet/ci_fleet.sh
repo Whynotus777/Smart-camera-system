@@ -69,6 +69,11 @@ state_path: /var/lib/scs-fleet/state.json
 alert_log: /var/lib/scs-fleet/alerts.jsonl
 EOF
 
+echo "==> fleet-preflight before start: no snapshot yet"
+.venv/bin/python -m scs.site fleet-preflight "$CFG" --json > "$W/pre.json" || die "fleet-preflight failed before start"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["passed"] and r["alerts"] == []))' "$W/pre.json" || die "fleet-preflight before start did not pass with alerts []"
+echo "fleet-preflight before start: passed, alerts []"
+
 echo "==> build and start the fleet stack"
 "${COMPOSE[@]}" up -d --build
 
@@ -166,6 +171,16 @@ sleep 5
 [[ $(dash_health) == healthy ]] || die "store down: dashboard container health is $(dash_health) while the unreachable alert is active"
 [[ $(active_alerts) == 1 ]] || die "store down: /healthz active_alerts is $(active_alerts), expected 1"
 echo "store down: mock-down unreachable alert active, /healthz $(health_code) active_alerts 1, dashboard health $(dash_health)"
+"${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-preflight /opt/scs/configs/fleet.yaml --json > "$W/pre.json" || die "store down: fleet-preflight failed while an alert is active"
+"${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-preflight /opt/scs/configs/fleet.yaml > "$W/pre.txt" || die "store down: fleet-preflight (human) failed"
+python3 - "$W/pre.json" "$W/pre.txt" <<'EOF' || die "store down: fleet-preflight did not surface the active mock-down unreachable alert"
+import json, sys
+r, text = json.load(open(sys.argv[1])), open(sys.argv[2]).read()
+assert r["passed"] is True, r
+assert [(a["store_id"], a["key"]) for a in r["alerts"]] == [("mock-down", "unreachable")], r
+assert "1 active:" in text and "! mock-down: unreachable still active" in text, text
+EOF
+echo "store down: fleet-preflight passed and lists mock-down unreachable as still active"
 
 echo "==> store back: restart the second store"
 python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
@@ -176,6 +191,9 @@ curl -sf http://127.0.0.1:8090/fleet | grep -q 'active alerts:' && die "store ba
 [[ $(active_alerts) == 0 ]] || die "store back: /healthz active_alerts is $(active_alerts), expected 0"
 echo "store back: mock-down unreachable alert cleared, /healthz 200, dashboard health healthy"
 echo "/healthz active_alerts: 0 fresh -> 1 store down -> 0 store back"
+"${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-preflight /opt/scs/configs/fleet.yaml --json > "$W/pre.json" || die "store back: fleet-preflight failed"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["passed"] and r["alerts"] == []))' "$W/pre.json" || die "store back: fleet-preflight alerts not []"
+echo "store back: fleet-preflight passed, alerts []"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor
