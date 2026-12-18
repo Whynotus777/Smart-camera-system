@@ -60,3 +60,12 @@ open age, privacy), the active alerts and snapshot freshness. `--json` prints `s
 It also carries `privacy_breach`, the store ids whose `privacy_ok` is `False` (`[]` when clean);
 a breach never changes the status code, so the container healthcheck does not restart the dashboard.
 `/api/fleet` carries the same list, and `/fleet` shows a `privacy breach:` banner when it is non-empty.
+
+## Metrics
+
+`/metrics` serves Prometheus text (format 0.0.4) from the same snapshot: fleet gauges
+(`scs_fleet_snapshot_age_seconds`, `scs_fleet_snapshot_stale`, `scs_fleet_stores_total`, `scs_fleet_stores_up`,
+`scs_fleet_privacy_breach_count`, `scs_fleet_active_alerts`) and per-store gauges labelled `store` (`scs_store_up`,
+`scs_store_privacy_ok`, `scs_store_queue_open`, `scs_store_queue_cap_share`, `scs_store_oldest_open_age_seconds`,
+`scs_store_active_alerts`). It always answers `200`; a missing or stale snapshot shows as `scs_fleet_snapshot_present 0`
+or `scs_fleet_snapshot_stale 1`, and unknown per-store values are left out.

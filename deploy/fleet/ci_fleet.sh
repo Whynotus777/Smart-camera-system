@@ -155,6 +155,14 @@ wait_health() {  # wait_health STATUS: up to 60 s for the dashboard container to
   die "dashboard container health is $(dash_health), expected $1"
 }
 
+metric() {  # metric SAMPLE: value of one Prometheus sample line from the dashboard /metrics
+  curl -s http://127.0.0.1:8090/metrics > "$W/metrics.txt" || return 1
+  awk -v k="$1" '$1 == k {print $2}' "$W/metrics.txt"
+}
+metrics_breach() {  # metrics_breach OK COUNT: mock-store privacy gauge and fleet breach count
+  [[ $(metric 'scs_store_privacy_ok{store="mock-store"}') == "$1" ]] || die "$3: /metrics mock-store privacy_ok is not $1"
+  [[ $(metric scs_fleet_privacy_breach_count) == "$2" ]] || die "$3: /metrics privacy_breach_count is not $2"
+}
 health_code() { curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthz; }
 
 status_run() {  # status_run OUT ARGS...: fleet-status inside the dashboard container; prints its exit code
@@ -208,6 +216,10 @@ python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("privacy_
 curl -s http://127.0.0.1:8090/api/fleet | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("privacy_breach") != [])' || die "fresh: /api/fleet privacy_breach is not []"
 curl -sf http://127.0.0.1:8090/fleet | grep -q 'privacy breach:</b>' && die "fresh: /fleet shows a privacy-breach banner while clean"
 echo "/healthz and /api/fleet privacy_breach: [] (fresh, clean)"
+[[ $(curl -s -o /dev/null -w '%{http_code} %{content_type}' http://127.0.0.1:8090/metrics) == '200 text/plain; version=0.0.4; charset=utf-8' ]] || die "fresh: /metrics status or content type unexpected"
+metrics_breach 1 0 fresh
+[[ $(metric scs_fleet_snapshot_stale) == 0 && $(metric scs_fleet_stores_total) == 2 && $(metric scs_fleet_stores_up) == 2 ]] || die "fresh: /metrics snapshot or store gauges unexpected"
+echo "/metrics: 200 Prometheus text, mock-store privacy_ok 1, breach count 0, 2 stores up, fresh"
 
 
 check() {  # check LABEL STALE: /api/fleet stale flag and the /fleet stale warning, plus the fresh mock-store row
@@ -341,6 +353,9 @@ grep -q 'privacy breach: mock-store (exit 1)' "$W/status.txt" || die "privacy br
 echo "privacy breach: fleet-status exit 1; --store mock-store exit 1; --store mock-down exit 0"
 [[ $(preflight_rc --fail-on-alerts) == 1 && $(preflight_rc --fail-on-alerts --json) == 1 ]] || die "privacy breach: fleet-preflight --fail-on-alerts did not exit 1"
 echo "privacy breach: fleet-preflight --fail-on-alerts exit 1 (human and --json)"
+metrics_breach 0 1 "privacy breach"
+[[ $(metric 'scs_store_privacy_ok{store="mock-down"}') == 1 ]] || die "privacy breach: /metrics mock-down privacy_ok is not 1"
+echo "privacy breach: /metrics scs_store_privacy_ok mock-store 0, mock-down 1, scs_fleet_privacy_breach_count 1"
 
 echo "==> privacy recovery: mock-store reports privacy_ok true again"
 rm -f "$W/breach"
@@ -352,6 +367,8 @@ curl -sf http://127.0.0.1:8090/fleet | grep -q 'privacy breach:</b>' && die "pri
 [[ $(preflight_rc --fail-on-alerts) == 0 && $(preflight_rc --fail-on-alerts --json) == 0 ]] || die "privacy recovery: fleet-preflight --fail-on-alerts did not exit 0"
 [[ $(dash_health) == healthy ]] || die "privacy recovery: dashboard container health is $(dash_health)"
 echo "privacy recovery: privacy_breach [] on /healthz and /api/fleet, banner gone, fleet-status exit 0, --fail-on-alerts exit 0"
+metrics_breach 1 0 "privacy recovery"
+echo "privacy recovery: /metrics scs_store_privacy_ok mock-store 1, scs_fleet_privacy_breach_count 0"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor

@@ -150,7 +150,7 @@ def make_handler(
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
-            if path not in ("/", "/fleet", "/api/fleet", "/healthz"):
+            if path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics"):
                 self.send_error(404)
                 return
             got = (
@@ -163,6 +163,11 @@ def make_handler(
             if path == "/healthz":
                 code, h = health(got, stale_after_s or 2 * cfg.poll_s, snap is not None)
                 ctype, body = "application/json", json.dumps(h)
+            elif path == "/metrics":
+                from scs.site import fleet_metrics  # lazy: fleet_metrics imports this module
+
+                code = 200  # always scrapable; a missing or stale snapshot is reported as gauges
+                ctype, body = fleet_metrics.CONTENT_TYPE, fleet_metrics.render(got, snap is not None)
             elif path == "/api/fleet":
                 if got is not None:
                     s = s | {"privacy_breach": privacy_breach(got)}
