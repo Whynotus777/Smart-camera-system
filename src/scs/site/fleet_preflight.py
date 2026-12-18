@@ -1,0 +1,99 @@
+"""Preflight of a central fleet config before bring-up: store ids, status URLs, poll and backlog settings,
+snapshot directory, and with live=True one /healthz probe per store, reported as scs.fleet_preflight/1."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import yaml
+from pydantic import ValidationError
+
+from scs.site.fleet import FleetConfig, http_json
+
+SCHEMA = "scs.fleet_preflight/1"
+
+
+def check(name: str, bad: list[str], ok: str, level: str = "fail") -> dict[str, Any]:
+    return {"check": name, "result": level if bad else "pass", "detail": "; ".join(bad) or ok}
+
+
+def url_ok(url: Any) -> bool:
+    parts = urlsplit(url) if isinstance(url, str) else None
+    return parts is not None and parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
+def snapshot_dir(path: Any) -> dict[str, Any]:
+    if path is None:
+        return check("summary_path", [], "not set: the dashboard scrapes stores itself")
+    parent = Path(path).parent
+    bad = [] if parent.is_dir() else ["parent directory does not exist"]
+    bad += ["parent directory is not writable"] if parent.is_dir() and not os.access(parent, os.W_OK) else []
+    return check("summary_path", bad, "parent directory exists and is writable")
+
+
+def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
+    """Validate the fleet config; errors fail, unreachable stores in the live probe only warn."""
+    try:
+        raw = yaml.safe_load(Path(path).read_text())
+        err = "config is not a mapping"
+    except (OSError, yaml.YAMLError) as e:
+        raw, err = None, f"cannot read config ({type(e).__name__})"
+    if not isinstance(raw, dict):
+        return {"schema": SCHEMA, "checks": [check("config", [err], "")], "passed": False}
+    stores: list[Any] = raw["stores"] if isinstance(raw.get("stores"), list) else []
+    ids = [s.get("store_id") if isinstance(s, dict) else None for s in stores]
+    bad_ids = [] if stores else ["no stores"]
+    bad_ids += ["empty store_id"] if any(not isinstance(i, str) or not i.strip() for i in ids) else []
+    dupes = sorted({i for i in ids if isinstance(i, str) and ids.count(i) > 1})
+    bad_ids += [f"duplicate store_id {d}" for d in dupes]
+    urls = [
+        (s.get("store_id"), u)
+        for s in stores
+        if isinstance(s, dict)
+        for u in (s.get("url"), s.get("standby_url"))
+    ]
+    bad_urls = [f"{sid}: not an http/https URL" for sid, u in urls if u is not None and not url_ok(u)]
+    bad_urls += [
+        f"{s.get('store_id')}: missing url" for s in stores if isinstance(s, dict) and "url" not in s
+    ]
+    poll = raw.get("poll_s", 30)
+    bad_poll = (
+        []
+        if isinstance(poll, int | float) and not isinstance(poll, bool) and poll > 0
+        else ["poll_s must be > 0"]
+    )
+    warn = raw.get("fleet_backlog_warn", 100)
+    ok_warn = warn is None or (isinstance(warn, int) and not isinstance(warn, bool) and warn >= 1)
+    checks = [
+        check("store_ids", bad_ids, f"{len(ids)} unique store ids"),
+        check("urls", bad_urls, f"{len(stores)} store URLs are http/https"),
+        check("poll_s", bad_poll, f"poll every {poll} s"),
+        check("fleet_backlog_warn", [] if ok_warn else ["must be null or a positive integer"], "valid"),
+        snapshot_dir(raw.get("summary_path")),
+    ]
+    try:
+        cfg = FleetConfig.model_validate(raw)
+        checks.append(check("config", [], "loads as a fleet config"))
+    except ValidationError as e:
+        cfg = None
+        fields = sorted({".".join(str(p) for p in x["loc"][:1]) or "config" for x in e.errors()})
+        checks.append(check("config", [f"invalid: {', '.join(fields)}"], ""))
+    if live and cfg is not None:
+        down = []
+        for s in cfg.stores:
+            try:
+                http_json(s.url + "/healthz")
+            except (OSError, ValueError):
+                down.append(s.store_id)
+        checks.append(
+            check(
+                "live",
+                [f"unreachable: {', '.join(down)}"] if down else [],
+                f"{len(cfg.stores)} stores answered /healthz",
+                "warn",
+            )
+        )
+    return {"schema": SCHEMA, "checks": checks, "passed": all(c["result"] != "fail" for c in checks)}

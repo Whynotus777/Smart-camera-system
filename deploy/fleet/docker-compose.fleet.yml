@@ -1,0 +1,28 @@
+# Central-box fleet stack: the monitor writes /var/lib/scs-fleet/summary.json and the dashboard serves it
+# read-only on 127.0.0.1:8090. Fleet config comes from the host; no store URLs or secrets live here.
+# Run from the repo root: docker compose -f deploy/fleet/docker-compose.fleet.yml up -d
+x-fleet: &fleet
+  image: scs-site:${SCS_TAG:-latest}
+  build:
+    context: ../..
+    dockerfile: deploy/store/Dockerfile
+  restart: on-failure
+  volumes: ["../../configs:/opt/scs/configs:ro"]
+  logging: {driver: local, options: {max-size: 20m, max-file: "5"}}
+  security_opt: [no-new-privileges:true]
+
+services:
+  fleet-monitor:
+    <<: *fleet
+    command: [fleet, /opt/scs/configs/fleet.yaml, --summary-out, /var/lib/scs-fleet/summary.json]
+    volumes: ["../../configs:/opt/scs/configs:ro", "fleet-state:/var/lib/scs-fleet"]
+  fleet-dashboard:
+    <<: *fleet
+    command: [fleet-serve, /opt/scs/configs/fleet.yaml, --snapshot, /var/lib/scs-fleet/summary.json,
+              --host, 127.0.0.1, --port, "8090"]
+    network_mode: host
+    depends_on: [fleet-monitor]
+    volumes: ["../../configs:/opt/scs/configs:ro", "fleet-state:/var/lib/scs-fleet:ro"]
+
+volumes:
+  fleet-state:

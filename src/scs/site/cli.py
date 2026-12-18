@@ -294,6 +294,19 @@ def cmd_fleet_serve(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fleet_preflight(a: argparse.Namespace) -> int:
+    import json
+
+    from scs.site.fleet_preflight import fleet_preflight
+
+    rep = fleet_preflight(a.config, a.live)
+    if a.out:
+        Path(a.out).write_text(json.dumps(rep, indent=1))
+    for c in rep["checks"]:
+        print(f"  {c['check']:20s} {c['result']:4s} {c['detail']}")
+    return 0 if rep["passed"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scs.site", description="Store deployment kit")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -376,6 +389,11 @@ def main(argv: list[str] | None = None) -> int:
     fv.add_argument("--snapshot", type=Path, help="serve the monitor's summary_path JSON, no scraping")
     fv.add_argument("--stale-after", type=float, help="snapshot age in s counted as stale (default 2 polls)")
     fv.set_defaults(fn=cmd_fleet_serve)
+    fp = sub.add_parser("fleet-preflight", help="check a central fleet config before bring-up")
+    fp.add_argument("config")
+    fp.add_argument("--live", action="store_true", help="also probe each store's /healthz once")
+    fp.add_argument("--out", help="write the scs.fleet_preflight/1 JSON here")
+    fp.set_defaults(fn=cmd_fleet_preflight)
     a = ap.parse_args(argv)
     return int(a.fn(a))
 
