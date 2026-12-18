@@ -253,6 +253,18 @@ def cmd_preflight(a: argparse.Namespace) -> int:
     return 0 if rep["passed"] else 1
 
 
+def cmd_watchdog(a: argparse.Namespace) -> int:
+    import json
+
+    from scs.site.watchdog import table, watchdog
+
+    rep = watchdog([Path(c) for c in a.config])
+    if a.out:
+        Path(a.out).write_text(json.dumps(rep, indent=1))
+    print(table(rep))
+    return 1 if rep["critical"] else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scs.site", description="Store deployment kit")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -317,6 +329,10 @@ def main(argv: list[str] | None = None) -> int:
     pf.add_argument("config", nargs="+")
     pf.add_argument("--out", help="write the versioned JSON report here")
     pf.set_defaults(fn=cmd_preflight)
+    wd = sub.add_parser("watchdog", help="operational health of one or more deployed stores")
+    wd.add_argument("config", nargs="+")
+    wd.add_argument("--out", help="write the versioned JSON report here")
+    wd.set_defaults(fn=cmd_watchdog)
     a = ap.parse_args(argv)
     return int(a.fn(a))
 
