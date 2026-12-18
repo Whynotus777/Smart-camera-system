@@ -297,7 +297,7 @@ def cmd_fleet_serve(a: argparse.Namespace) -> int:
 def cmd_fleet_status(a: argparse.Namespace) -> int:
     from scs.site import fleet_status
 
-    rep = fleet_status.fleet_status(a.config)
+    rep = fleet_status.fleet_status(a.config, a.store)
     print(fleet_status.as_json(rep) if a.json else fleet_status.render(rep))
     return fleet_status.exit_code(rep)
 
@@ -413,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     fs = sub.add_parser("fleet-status", help="per-store fleet status from the persisted snapshot, no network")
     fs.add_argument("config")
     fs.add_argument("--json", action="store_true", help="print the scs.fleet_status/1 JSON")
+    fs.add_argument("--store", help="show only this store and its alerts")
     fs.set_defaults(fn=cmd_fleet_status)
     fp = sub.add_parser("fleet-preflight", help="check a central fleet config before bring-up")
     fp.add_argument("config")

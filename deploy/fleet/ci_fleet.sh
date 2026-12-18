@@ -154,6 +154,15 @@ wait_health() {  # wait_health STATUS: up to 60 s for the dashboard container to
 
 health_code() { curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthz; }
 
+status_run() {  # status_run OUT ARGS...: fleet-status inside the dashboard container; prints its exit code
+  local out=$1; shift
+  "${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-status /opt/scs/configs/fleet.yaml "$@" > "$out" 2>&1
+  echo $?
+}
+status_json() {  # status_json ARGS...: fleet-status --json output in $W/status.json
+  "${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-status /opt/scs/configs/fleet.yaml --json "$@" > "$W/status.json" 2>&1 || true
+}
+
 preflight_rc() {  # preflight_rc ARGS...: exit code of fleet-preflight inside the dashboard container
   "${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-preflight /opt/scs/configs/fleet.yaml "$@" >/dev/null 2>&1
   echo $?
@@ -162,6 +171,11 @@ active_alerts() { curl -s http://127.0.0.1:8090/healthz | python3 -c 'import jso
 [[ $(health_code) == 200 ]] || die "/healthz was not 200 while the snapshot is fresh"
 wait_health healthy
 echo "dashboard health: $(dash_health) (fresh)"
+[[ $(status_run "$W/status.txt") == 0 ]] || die "fresh: fleet-status exit was not 0"
+status_json
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["schema"]=="scs.fleet_status/1" and r["alerts"]==[] and r["snapshot_stale"] is False and len(r["stores"])==2))' "$W/status.json" || die "fresh: fleet-status --json unexpected"
+grep -q 'active alerts: 0' "$W/status.txt" || die "fresh: fleet-status human output missing active alerts: 0"
+echo "fleet-status fresh: exit 0, alerts [], 2 stores"
 [[ $(active_alerts) == 0 ]] || die "/healthz active_alerts is $(active_alerts), expected 0 while fresh"
 echo "/healthz active_alerts: 0 (fresh)"
 
@@ -235,6 +249,13 @@ echo "store down: fleet-preflight passed and lists mock-down unreachable as stil
 [[ $(preflight_rc --fail-on-alerts) == 1 && $(preflight_rc --fail-on-alerts --json) == 1 ]] || die "store down: --fail-on-alerts did not exit 1"
 [[ $(preflight_rc) == 0 ]] || die "store down: default fleet-preflight did not exit 0 with an active alert"
 echo "store down: fleet-preflight --fail-on-alerts exit 1 (human and --json), default exit 0"
+[[ $(status_run "$W/status.txt") == 1 ]] || die "store down: fleet-status exit was not 1"
+status_json
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["unreachable"]==["mock-down"] and [(a["store_id"],a["key"]) for a in r["alerts"]]==[("mock-down","unreachable")]))' "$W/status.json" || die "store down: fleet-status did not show mock-down unreachable with its alert"
+grep -q '! mock-down: unreachable' "$W/status.txt" || die "store down: fleet-status human output missing the alert"
+[[ $(status_run "$W/status.txt" --store mock-down) == 1 && $(status_run "$W/status.txt" --store mock-down --json) == 1 ]] || die "store down: --store mock-down did not exit 1"
+[[ $(status_run "$W/status.txt" --store mock-store) == 0 && $(status_run "$W/status.txt" --store mock-store --json) == 0 ]] || die "store down: --store mock-store did not exit 0"
+echo "store down: fleet-status exit 1 (mock-down unreachable, alert active); --store mock-down exit 1; --store mock-store exit 0"
 
 echo "==> store back: restart the second store"
 python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
@@ -250,6 +271,10 @@ python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["pa
 echo "store back: fleet-preflight passed, alerts []"
 [[ $(preflight_rc --fail-on-alerts) == 0 && $(preflight_rc --fail-on-alerts --json) == 0 ]] || die "store back: --fail-on-alerts did not exit 0"
 echo "store back: fleet-preflight --fail-on-alerts exit 0"
+[[ $(status_run "$W/status.txt") == 0 ]] || die "store back: fleet-status exit was not 0"
+status_json
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["alerts"]==[] and r["unreachable"]==[] and {s["store_id"]: s["state"] for s in r["stores"]}=={"mock-store":"ok","mock-down":"ok"}))' "$W/status.json" || die "store back: fleet-status did not show both stores ok with alerts []"
+echo "store back: fleet-status exit 0, mock-down reachable, alerts []"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor
@@ -258,6 +283,9 @@ check "monitor stopped" true
 [[ $(health_code) == 503 ]] || die "/healthz was not 503 while the snapshot is stale"
 wait_health unhealthy
 echo "dashboard health: $(dash_health) (monitor stopped)"
+[[ $(status_run "$W/status.txt") == 1 ]] || die "monitor stopped: fleet-status exit was not 1"
+grep -q ', stale' "$W/status.txt" || die "monitor stopped: fleet-status did not report stale"
+echo "monitor stopped: fleet-status exit 1, stale"
 
 echo "==> recovery: restart the monitor"
 "${COMPOSE[@]}" start fleet-monitor

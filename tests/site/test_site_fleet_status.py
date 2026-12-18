@@ -62,3 +62,41 @@ def test_nothing_persisted_and_unreadable_config(tmp_path, capsys):
     assert "snapshot: none persisted" in capsys.readouterr().out
     assert cli.main(["fleet-status", str(tmp_path / "missing.yaml"), "--json"]) == 2
     assert json.loads(capsys.readouterr().out)["error"].startswith("cannot read config")
+
+
+def down_with_alert(tmp_path):
+    full_snapshot(tmp_path, [OK, DOWN], [ALERT])
+    return str(config(tmp_path))
+
+
+def test_store_filter_on_a_healthy_store_exits_0(tmp_path, capsys):
+    full_snapshot(tmp_path, [OK], [])
+    assert cli.main(["fleet-status", str(config(tmp_path)), "--store", "a"]) == 0
+    assert "a                ok" in capsys.readouterr().out
+
+
+def test_store_filter_on_a_down_store_with_alert_exits_1(tmp_path, capsys):
+    p = down_with_alert(tmp_path)
+    assert cli.main(["fleet-status", p, "--store", "b", "--json"]) == 1
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["store"] == "b" and [s["store_id"] for s in rep["stores"]] == ["b"]
+    assert rep["unreachable"] == ["b"] and rep["alerts"] == [ALERT]
+
+
+def test_store_filter_on_a_healthy_sibling_exits_0_while_another_store_alerts(tmp_path, capsys):
+    p = down_with_alert(tmp_path)
+    assert cli.main(["fleet-status", p]) == 1  # whole fleet sees b's alert
+    capsys.readouterr()
+    assert cli.main(["fleet-status", p, "--store", "a", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert (
+        [s["store_id"] for s in rep["stores"]] == ["a"] and rep["alerts"] == [] and rep["unreachable"] == []
+    )
+    assert cli.main(["fleet-status", p, "--store", "a"]) == 0
+    assert "b " not in capsys.readouterr().out
+
+
+def test_unknown_store_filter_exits_2(tmp_path, capsys):
+    full_snapshot(tmp_path, [OK], [])
+    assert cli.main(["fleet-status", str(config(tmp_path)), "--store", "nope"]) == 2
+    assert "unknown store nope" in capsys.readouterr().out

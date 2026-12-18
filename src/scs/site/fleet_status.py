@@ -14,7 +14,7 @@ from scs.site.fleet_preflight import DEPLOYED_DIR, _read, persisted
 SCHEMA = "scs.fleet_status/1"
 
 
-def fleet_status(config: str | Path) -> dict[str, Any]:
+def fleet_status(config: str | Path, store: str | None = None) -> dict[str, Any]:
     """Per-store rows from the snapshot plus persisted alerts and freshness; error is set if unreadable."""
     try:
         raw = yaml.safe_load(Path(config).read_text())
@@ -31,7 +31,7 @@ def fleet_status(config: str | Path) -> dict[str, Any]:
         for r in rows
         if isinstance(r, dict)
     ]
-    return {
+    rep = {
         "schema": SCHEMA,
         "error": None,
         "at": snap.get("at") if isinstance(snap, dict) else None,
@@ -41,6 +41,21 @@ def fleet_status(config: str | Path) -> dict[str, Any]:
         "alerts_source": p["alerts_source"],
         "snapshot_age_s": p["snapshot_age_s"],
         "snapshot_stale": p["snapshot_stale"],
+    }
+    return rep if store is None else only_store(rep, raw, store)
+
+
+def only_store(rep: dict[str, Any], raw: dict[str, Any], store: str) -> dict[str, Any]:
+    """The report narrowed to one configured store; an unknown store id is an error."""
+    ids = [x.get("store_id") for x in raw.get("stores", []) if isinstance(x, dict)]
+    if store not in ids:
+        return {"schema": SCHEMA, "error": f"unknown store {store}"}
+    stores = [x for x in rep["stores"] if x["store_id"] == store]
+    return rep | {
+        "store": store,
+        "stores": stores,
+        "unreachable": [x for x in rep["unreachable"] if x == store],
+        "alerts": [a for a in rep["alerts"] if a.get("store_id") == store],
     }
 
 
@@ -70,6 +85,7 @@ def exit_code(rep: dict[str, Any]) -> int:
     if rep["error"]:
         return 2
     bad = rep["alerts_source"] == "none" or rep["snapshot_stale"] or bool(rep["alerts"])
+    bad = bad or ("store" in rep and bool(rep["unreachable"]))
     return 1 if bad else 0
 
 
