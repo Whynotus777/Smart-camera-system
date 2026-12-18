@@ -30,8 +30,15 @@ from pathlib import Path
 
 from scs.site.config import StoreConfig, check
 
-ROLES = {"record": "recorder", "live": "live", "clips": "clips", "retention": "retention", "status": "status",
-         "upload": "upload", "standby": "standby"}
+ROLES = {
+    "record": "recorder",
+    "live": "live",
+    "clips": "clips",
+    "retention": "retention",
+    "status": "status",
+    "upload": "upload",
+    "standby": "standby",
+}
 
 
 def _say(msg: str) -> None:
@@ -45,11 +52,15 @@ def cmd_validate(a: argparse.Namespace) -> int:
         print("!", i)
     for c in cfg.cameras:
         shelves = [z.id for z in c.zones if z.type in cfg.interaction.zone_types]
-        print(f"  {c.camera_id}: zones v{c.zones_version}, shelf zones {', '.join(shelves) or '-'}, "
-              f"reach by {'pose' if c.pose else 'person box + motion'}")
+        print(
+            f"  {c.camera_id}: zones v{c.zones_version}, shelf zones {', '.join(shelves) or '-'}, "
+            f"reach by {'pose' if c.pose else 'person box + motion'}"
+        )
     pose = sum(c.pose for c in cfg.cameras)
-    print(f"{cfg.site_id}: {len(cfg.cameras)} cameras ({pose} with pose), data in {cfg.store_dir}, "
-          f"{'OK' if not issues else f'{len(issues)} issue(s)'}")
+    print(
+        f"{cfg.site_id}: {len(cfg.cameras)} cameras ({pose} with pose), data in {cfg.store_dir}, "
+        f"{'OK' if not issues else f'{len(issues)} issue(s)'}"
+    )
     return int(bool(issues))
 
 
@@ -118,8 +129,10 @@ def cmd_label_import(a: argparse.Namespace) -> int:
     from scs.site.labeling import human_labels, merge
 
     cfg = StoreConfig.load(a.config)
-    merged = merge(read_manifest(cfg.store_dir.glob("manifests/*.jsonl")),
-                   human_labels(json.loads(Path(a.export).read_text())))
+    merged = merge(
+        read_manifest(cfg.store_dir.glob("manifests/*.jsonl")),
+        human_labels(json.loads(Path(a.export).read_text())),
+    )
     for r in merged:
         append_manifest(manifest_path(cfg.store_dir, r["t_event"]), r)
     print(f"merged {len(merged)} human label(s)")
@@ -192,11 +205,47 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_queue(a: argparse.Namespace) -> int:
+    import json
+
+    from scs.site import queue_review as qr
+
+    store = StoreConfig.load(a.config).store_dir
+    if a.action == "status":
+        print(json.dumps(qr.summary(store)))
+    elif a.action == "list":
+        for i, r in enumerate(r for r in qr.rows(store) if r["label"] is None):
+            print(
+                i, r["event_id"], r["camera"], r["zone"], r["ts"], "thumb" if r["thumbnail"] else "no-thumb"
+            )
+    elif a.action == "sheet":
+        opened = [r for r in qr.rows(store) if r["label"] is None]
+        print(f"{qr.sheet(opened, Path(a.out))} tile(s) -> {a.out}")
+    elif a.action == "label":
+        if a.event_id is None or a.label is None:
+            print("usage: queue label <config> <event_id> <yes|no|unclear>")
+            return 2
+        try:
+            qr.label(store, a.event_id, a.label)
+        except (ValueError, KeyError) as e:
+            print(e.args[0])
+            return 2
+        print(f"{a.event_id} {a.label}")
+    else:
+        print(json.dumps(qr.export(store, Path(a.out))))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scs.site", description="Store deployment kit")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("validate", cmd_validate), ("health", cmd_health), ("preview", cmd_preview),
-                     ("budget", cmd_budget), ("sweep", cmd_sweep)):
+    for name, fn in (
+        ("validate", cmd_validate),
+        ("health", cmd_health),
+        ("preview", cmd_preview),
+        ("budget", cmd_budget),
+        ("sweep", cmd_sweep),
+    ):
         p = sub.add_parser(name)
         p.add_argument("config")
         p.set_defaults(fn=fn)
@@ -240,6 +289,13 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("role", choices=list(ROLES))
     r.add_argument("config")
     r.set_defaults(fn=cmd_run)
+    q = sub.add_parser("queue", help="review the never_cleared labelling queue")
+    q.add_argument("action", choices=["status", "list", "sheet", "label", "export"])
+    q.add_argument("config")
+    q.add_argument("event_id", nargs="?", help="label: the candidate")
+    q.add_argument("label", nargs="?", help="label: yes, no or unclear")
+    q.add_argument("--out", default="queue_sheet.png", help="sheet or export: output file")
+    q.set_defaults(fn=cmd_queue)
     a = ap.parse_args(argv)
     return int(a.fn(a))
 
