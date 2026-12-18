@@ -41,3 +41,22 @@ def test_healthz_in_live_mode_is_200_and_counts_stores(view):
     base, _ = view({"a": health(), "b": None})
     code, body = get(base + "/healthz")
     assert code == 200 and json.loads(body)["store_count"] == 2
+
+
+def write_rows(tmp_path, rows):
+    """A fresh snapshot written now, with the given store rows."""
+    out = write_snap(tmp_path, {"a": health()})
+    snap = json.loads(out.read_text())
+    out.write_text(json.dumps(snap | fleet_view.fleet_summary.summarize(rows, snap["at"])))
+    return out
+
+
+def test_healthz_stays_200_when_a_fresh_snapshot_has_an_unreachable_store(view, tmp_path):
+    rows = [fleet_view.fleet_summary.row("a", health()), fleet_view.fleet_summary.row("b", None)]
+    base, _ = view({"a": health()}, snap=write_rows(tmp_path, rows))
+    code, body = get(base + "/healthz")
+    rep = json.loads(body)
+    assert code == 200 and rep["ok"] is True and rep["stale"] is False and rep["store_count"] == 2
+    api = json.loads(get(base + "/api/fleet")[1])
+    assert [r["state"] for r in api["stores"]] == ["ok", "unreachable"]
+    assert "&gt;unreachable" in get(base + "/fleet")[1] or ">unreachable</b>" in get(base + "/fleet")[1]

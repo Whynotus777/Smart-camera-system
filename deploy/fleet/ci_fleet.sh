@@ -8,14 +8,15 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO"
 W=$(mktemp -d)
 MOCK_PORT=18780
+DOWN_PORT=18781  # second mock store, stopped while the monitor keeps running
 CFG=configs/fleet.yaml  # mounted read-only into the stack; removed on exit
 SCS_BASE=python:3.11-slim-bookworm SCS_TAG=fleet-ci
 if docker info >/dev/null 2>&1; then DOCKER=(docker); else DOCKER=(sudo -n env SCS_BASE="$SCS_BASE" SCS_ENGINE_DEPS= SCS_TAG="$SCS_TAG" docker); fi
 COMPOSE=("${DOCKER[@]}" compose -f deploy/fleet/docker-compose.fleet.yml -f deploy/fleet/compose.ci.yml)
-MOCK=""
+MOCK="" DOWN=""
 cleanup() {
   "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
-  [[ -n $MOCK ]] && kill "$MOCK" 2>/dev/null || true
+  for p in "$MOCK" "$DOWN"; do [[ -n $p ]] && kill "$p" 2>/dev/null; done; true
   rm -f "$CFG"; rm -rf "$W"
 }
 trap cleanup EXIT
@@ -49,6 +50,9 @@ class H(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 EOF
 python3 "$W/mock.py" "$MOCK_PORT" & MOCK=$!
+python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
+sleep 1
+curl -sf "http://127.0.0.1:$DOWN_PORT/healthz" >/dev/null || die "second mock store did not start"
 sleep 1
 curl -sf "http://127.0.0.1:$MOCK_PORT/healthz" >/dev/null || die "mock store did not start"
 
@@ -57,6 +61,8 @@ cat > "$CFG" <<EOF
 stores:
   - store_id: mock-store
     url: http://127.0.0.1:$MOCK_PORT
+  - store_id: mock-down
+    url: http://127.0.0.1:$DOWN_PORT
 poll_s: 2
 state_path: /var/lib/scs-fleet/state.json
 alert_log: /var/lib/scs-fleet/alerts.jsonl
@@ -79,7 +85,7 @@ row = s["stores"][0]
 assert s["schema"] == "scs.fleet_summary/1", s
 assert s["stale"] is False, s
 assert (row["store_id"], row["open"], row["privacy_ok"], row["state"]) == ("mock-store", 7, True, "ok"), row
-assert s["total_open"] == 7, s
+assert s["total_open"] == 14, s  # both mock stores report 7 open
 EOF
 curl -sf http://127.0.0.1:8090/fleet | grep -q 'fleet backlog:' || die "/fleet did not render the backlog banner"
 dash_health() {  # the dashboard container's Docker health status
@@ -113,6 +119,30 @@ assert (row["store_id"], row["open"], row["privacy_ok"], row["state"]) == ("mock
 EOF
   echo "$1: stale=$2"
 }
+
+echo "==> store down, monitor running: stop the second store only"
+kill "$DOWN"; DOWN=""
+for _ in $(seq 20); do
+  sleep 2
+  curl -sf http://127.0.0.1:8090/api/fleet > "$W/api.json" || continue
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(not any(r["store_id"]=="mock-down" and r["state"]=="unreachable" for r in s["stores"]))' "$W/api.json" && break
+done
+curl -sf http://127.0.0.1:8090/api/fleet > "$W/api.json" || die "store down: /api/fleet did not answer"
+curl -sf http://127.0.0.1:8090/fleet > "$W/fleet.html" || die "store down: /fleet did not answer"
+python3 - "$W/api.json" "$W/fleet.html" <<'EOF' || die "store down: dashboard did not surface the unreachable store on a fresh snapshot"
+import json, sys
+s, page = json.load(open(sys.argv[1])), open(sys.argv[2]).read()
+rows = {r["store_id"]: r for r in s["stores"]}
+assert s["stale"] is False, s
+assert rows["mock-down"]["state"] == "unreachable" and s["stores_not_reporting"] == 1, s
+assert rows["mock-store"]["open"] == 7, s
+assert "mock-down" in page and ">unreachable</b>" in page and "STALE" not in page, page
+EOF
+[[ $(health_code) == 200 ]] || die "store down: /healthz was not 200 with a fresh snapshot"
+sleep 5  # a few tight healthcheck intervals
+[[ $(dash_health) == healthy ]] || die "store down: dashboard container health is $(dash_health), expected healthy"
+curl -s http://127.0.0.1:8090/healthz; echo
+echo "store down: unreachable store shown, /healthz 200, dashboard health $(dash_health)"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor
