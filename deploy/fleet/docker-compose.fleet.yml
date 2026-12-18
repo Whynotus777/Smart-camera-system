@@ -23,6 +23,11 @@ services:
               --host, 127.0.0.1, --port, "8090"]
     network_mode: host
     depends_on: [fleet-monitor]
+    healthcheck:  # unhealthy when the monitor's snapshot is missing or stale (/healthz answers 503)
+      test: [CMD, python, -c, "import socket, sys; s = socket.create_connection(('127.0.0.1', 8090), 3); s.sendall(b'GET /healthz HTTP/1.0\\r\\n\\r\\n'); sys.exit(b' 200 ' not in s.recv(64))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     volumes: ["../../configs:/opt/scs/configs:ro", "fleet-state:/var/lib/scs-fleet:ro"]
 
 volumes:

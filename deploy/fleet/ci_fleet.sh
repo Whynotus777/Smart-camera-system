@@ -82,6 +82,10 @@ assert (row["store_id"], row["open"], row["privacy_ok"], row["state"]) == ("mock
 assert s["total_open"] == 7, s
 EOF
 curl -sf http://127.0.0.1:8090/fleet | grep -q 'fleet backlog:' || die "/fleet did not render the backlog banner"
+health_code() { curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthz; }
+[[ $(health_code) == 200 ]] || die "/healthz was not 200 while the snapshot is fresh"
+
+
 check() {  # check LABEL STALE: /api/fleet stale flag and the /fleet stale warning, plus the fresh mock-store row
   curl -sf http://127.0.0.1:8090/api/fleet > "$W/api.json" || die "$1: /api/fleet did not answer"
   curl -sf http://127.0.0.1:8090/fleet > "$W/fleet.html" || die "$1: /fleet did not answer"
@@ -100,6 +104,7 @@ echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor
 sleep 7
 check "monitor stopped" true
+[[ $(health_code) == 503 ]] || die "/healthz was not 503 while the snapshot is stale"
 
 echo "==> recovery: restart the monitor"
 "${COMPOSE[@]}" start fleet-monitor
@@ -109,4 +114,6 @@ for _ in $(seq 30); do
   python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["stale"] is not False)' "$W/api.json" && break
 done
 check "monitor restarted" false
+[[ $(health_code) == 200 ]] || die "/healthz was not 200 after the monitor restarted"
+echo "/healthz: 200 fresh -> 503 stale -> 200 recovered"
 echo "==> fleet stack CI passed"

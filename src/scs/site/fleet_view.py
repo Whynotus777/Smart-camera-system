@@ -1,5 +1,5 @@
 """Read-only central fleet dashboard: GET /fleet (and /) renders the scs.fleet_summary/1 operator table and
-GET /api/fleet returns it as JSON, one live /healthz per store, on 127.0.0.1 by default."""
+GET /api/fleet returns it as JSON and GET /healthz reports snapshot freshness, on 127.0.0.1 by default."""
 
 from __future__ import annotations
 
@@ -82,6 +82,32 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
     )
 
 
+HEALTH_SCHEMA = "scs.fleet_health/1"
+
+
+def health(
+    got: dict[str, Any] | None, stale_after_s: float, snapshot_mode: bool
+) -> tuple[int, dict[str, Any]]:
+    """scs.fleet_health/1: 200 when the snapshot is present and fresh (a live scrape counts), else 503."""
+    if not snapshot_mode:
+        body: dict[str, Any] = {
+            "ok": True,
+            "stale": False,
+            "age_s": 0.0,
+            "store_count": len(got["stores"]) if got else 0,
+        }
+    elif got is None:
+        body = {"ok": False, "stale": True, "age_s": None, "store_count": 0}
+    else:
+        body = {
+            "ok": not got["stale"],
+            "stale": got["stale"],
+            "age_s": got["snapshot_age_s"],
+            "store_count": len(got.get("stores", [])),
+        }
+    return (200 if body["ok"] else 503), {"schema": HEALTH_SCHEMA} | body | {"stale_after_s": stale_after_s}
+
+
 def freshness(s: dict[str, Any]) -> str:
     """Snapshot age line, with a stale warning; empty for a live scrape."""
     if "snapshot_age_s" not in s:
@@ -96,7 +122,7 @@ def make_handler(
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
-            if path not in ("/", "/fleet", "/api/fleet"):
+            if path not in ("/", "/fleet", "/api/fleet", "/healthz"):
                 self.send_error(404)
                 return
             got = (
@@ -106,7 +132,10 @@ def make_handler(
             )
             s: dict[str, Any] = got if got is not None else {"error": "snapshot unavailable"}
             code = 200 if got is not None else 503
-            if path == "/api/fleet":
+            if path == "/healthz":
+                code, h = health(got, stale_after_s or 2 * cfg.poll_s, snap is not None)
+                ctype, body = "application/json", json.dumps(h)
+            elif path == "/api/fleet":
                 ctype, body = "application/json", json.dumps(s)
             else:
                 ctype, body = (
