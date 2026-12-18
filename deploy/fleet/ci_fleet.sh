@@ -80,12 +80,15 @@ echo "install dry run: STRICT_ALERTS=1 exits 1 before enable --now on persisted 
 echo "==> mock store on 127.0.0.1:$MOCK_PORT"
 cat > "$W/mock.py" <<'EOF'
 import json, sys
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+FLAG = sys.argv[2] if len(sys.argv) > 2 else ""  # while this file exists the store reports a privacy breach
 HEALTH = {"healthy": True, "down": [], "privacy_ok": True,
           "queue": {"open": 7, "cap_share": 0.25, "oldest_open_age_s": 3600.0, "cap": "ok", "backlog": "ok"}}
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps(HEALTH if self.path == "/healthz" else {"disk": {"used_pct": 1}, "alerts": []}).encode()
+        health = HEALTH | ({"privacy_ok": False} if FLAG and Path(FLAG).exists() else {})
+        body = json.dumps(health if self.path == "/healthz" else {"disk": {"used_pct": 1}, "alerts": []}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -95,7 +98,7 @@ class H(BaseHTTPRequestHandler):
         pass
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 EOF
-python3 "$W/mock.py" "$MOCK_PORT" & MOCK=$!
+python3 "$W/mock.py" "$MOCK_PORT" "$W/breach" & MOCK=$!
 python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
 sleep 1
 curl -sf "http://127.0.0.1:$DOWN_PORT/healthz" >/dev/null || die "second mock store did not start"
@@ -307,6 +310,48 @@ echo "store back: fleet-preflight --fail-on-alerts exit 0"
 status_json
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["alerts"]==[] and r["unreachable"]==[] and {s["store_id"]: s["state"] for s in r["stores"]}=={"mock-store":"ok","mock-down":"ok"}))' "$W/status.json" || die "store back: fleet-status did not show both stores ok with alerts []"
 echo "store back: fleet-status exit 0, mock-down reachable, alerts []"
+
+breach_is() {  # breach_is JSON_LIST: /api/fleet privacy_breach equals JSON_LIST
+  curl -sf http://127.0.0.1:8090/api/fleet > "$W/api.json" || return 1
+  python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("privacy_breach") != json.loads(sys.argv[2]))' "$W/api.json" "$1"
+}
+wait_breach() {  # wait_breach JSON_LIST: up to 40 s for /api/fleet privacy_breach to equal JSON_LIST
+  for _ in $(seq 20); do
+    breach_is "$1" && return 0
+    sleep 2
+  done
+  die "privacy: /api/fleet privacy_breach did not become $1"
+}
+hz_breach() { curl -s http://127.0.0.1:8090/healthz | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("privacy_breach")))'; }
+
+echo "==> privacy breach: mock-store reports privacy_ok false, mock-down stays clean"
+touch "$W/breach"
+wait_breach '["mock-store"]'
+for _ in $(seq 20); do [[ $(alerts_of mock-store privacy) == 1 ]] && break; sleep 2; done
+[[ $(health_code) == 200 ]] || die "privacy breach: /healthz was not 200"
+[[ $(hz_breach) == '["mock-store"]' ]] || die "privacy breach: /healthz privacy_breach is $(hz_breach)"
+sleep 5
+[[ $(dash_health) == healthy ]] || die "privacy breach: dashboard container health is $(dash_health), expected healthy"
+curl -sf http://127.0.0.1:8090/fleet | grep -q 'privacy breach:</b> mock-store' || die "privacy breach: /fleet missing the privacy-breach banner"
+echo "privacy breach: /healthz 200 privacy_breach [mock-store], /api/fleet [mock-store], /fleet banner, dashboard health $(dash_health), mock-store privacy alerts $(alerts_of mock-store privacy)"
+[[ $(status_run "$W/status.txt") == 1 ]] || die "privacy breach: fleet-status exit was not 1"
+grep -q 'privacy breach: mock-store (exit 1)' "$W/status.txt" || die "privacy breach: fleet-status human output missing the breach line"
+[[ $(status_run "$W/status.txt" --store mock-store) == 1 && $(status_run "$W/status.txt" --store mock-store --json) == 1 ]] || die "privacy breach: --store mock-store did not exit 1"
+[[ $(status_run "$W/status.txt" --store mock-down) == 0 && $(status_run "$W/status.txt" --store mock-down --json) == 0 ]] || die "privacy breach: --store mock-down did not exit 0"
+echo "privacy breach: fleet-status exit 1; --store mock-store exit 1; --store mock-down exit 0"
+[[ $(preflight_rc --fail-on-alerts) == 1 && $(preflight_rc --fail-on-alerts --json) == 1 ]] || die "privacy breach: fleet-preflight --fail-on-alerts did not exit 1"
+echo "privacy breach: fleet-preflight --fail-on-alerts exit 1 (human and --json)"
+
+echo "==> privacy recovery: mock-store reports privacy_ok true again"
+rm -f "$W/breach"
+wait_breach '[]'
+for _ in $(seq 20); do [[ $(alerts_of mock-store privacy) == 0 ]] && break; sleep 2; done
+[[ $(health_code) == 200 && $(hz_breach) == '[]' ]] || die "privacy recovery: /healthz $(health_code), privacy_breach $(hz_breach)"
+curl -sf http://127.0.0.1:8090/fleet | grep -q 'privacy breach:</b>' && die "privacy recovery: /fleet still shows the privacy-breach banner"
+[[ $(status_run "$W/status.txt") == 0 ]] || die "privacy recovery: fleet-status exit was not 0"
+[[ $(preflight_rc --fail-on-alerts) == 0 && $(preflight_rc --fail-on-alerts --json) == 0 ]] || die "privacy recovery: fleet-preflight --fail-on-alerts did not exit 0"
+[[ $(dash_health) == healthy ]] || die "privacy recovery: dashboard container health is $(dash_health)"
+echo "privacy recovery: privacy_breach [] on /healthz and /api/fleet, banner gone, fleet-status exit 0, --fail-on-alerts exit 0"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor
