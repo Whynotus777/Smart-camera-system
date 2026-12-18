@@ -191,7 +191,8 @@ class Monitor:
         if out := self.cfg.summary_path:
             out.parent.mkdir(parents=True, exist_ok=True)
             tmp = out.with_suffix(".tmp")
-            snap = (self.summary or {}) | {"fleet_backlog": self.backlog_state(), "poll_s": self.cfg.poll_s}
+            snap = (self.summary or {}) | {"fleet_backlog": self.backlog_state(), "poll_s": self.cfg.poll_s,
+                                          "alerts": self.active_alerts()}
             tmp.write_text(json.dumps(snap))
             os.replace(tmp, out)
 
@@ -204,6 +205,14 @@ class Monitor:
         stores = self.summary["stores"] if self.summary else []
         low = self.summary is not None and self.summary["total_open"] < self.cfg.fleet_backlog_warn
         return "held" if low and any(r["state"] == "unreachable" for r in stores) else "firing"
+
+    def active_alerts(self) -> list[dict]:
+        """Alerts that have fired and not yet resolved, sorted; a store is "<store>|<key>" in the state."""
+        return [
+            {"store_id": k.split("|", 1)[0] if "|" in k else "fleet", "key": k.split("|", 1)[-1],
+             "since": self.since.get(k)}
+            for k in sorted(self.alerted)
+        ]
 
     def deliver(self, alert: dict) -> None:
         print(alert["text"], flush=True)

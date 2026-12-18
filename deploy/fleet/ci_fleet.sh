@@ -64,6 +64,7 @@ stores:
   - store_id: mock-down
     url: http://127.0.0.1:$DOWN_PORT
 poll_s: 2
+down_after_s: 4  # an unreachable store alerts after 4 s instead of 60 s
 state_path: /var/lib/scs-fleet/state.json
 alert_log: /var/lib/scs-fleet/alerts.jsonl
 EOF
@@ -143,6 +144,32 @@ sleep 5  # a few tight healthcheck intervals
 [[ $(dash_health) == healthy ]] || die "store down: dashboard container health is $(dash_health), expected healthy"
 curl -s http://127.0.0.1:8090/healthz; echo
 echo "store down: unreachable store shown, /healthz 200, dashboard health $(dash_health)"
+
+alerts_of() {  # alerts_of STORE KEY: count of active STORE KEY alerts in the snapshot served by /api/fleet
+  curl -sf http://127.0.0.1:8090/api/fleet > "$W/api.json" || return 1
+  python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(sum(a["store_id"]==sys.argv[2] and a["key"]==sys.argv[3] for a in s["alerts"]))' "$W/api.json" "$1" "$2"
+}
+wait_alerts() {  # wait_alerts N: up to 40 s for N active mock-down unreachable alerts
+  for _ in $(seq 20); do
+    [[ $(alerts_of mock-down unreachable) == "$1" ]] && return 0
+    sleep 2
+  done
+  die "store down: active mock-down unreachable alerts $(alerts_of mock-down unreachable), expected $1"
+}
+wait_alerts 1
+curl -sf http://127.0.0.1:8090/fleet | grep -q 'active alerts:.*mock-down unreachable' || die "store down: /fleet did not list the unreachable alert"
+[[ $(health_code) == 200 ]] || die "store down: /healthz was not 200 while the unreachable alert is active"
+sleep 5
+[[ $(dash_health) == healthy ]] || die "store down: dashboard container health is $(dash_health) while the unreachable alert is active"
+echo "store down: mock-down unreachable alert active, /healthz $(health_code), dashboard health $(dash_health)"
+
+echo "==> store back: restart the second store"
+python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
+wait_alerts 0
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); rows={r["store_id"]: r["state"] for r in s["stores"]}; sys.exit(rows != {"mock-store": "ok", "mock-down": "ok"} or s["stale"] is not False)' "$W/api.json" || die "store back: stores not both ok on a fresh snapshot"
+curl -sf http://127.0.0.1:8090/fleet | grep -q 'active alerts:' && die "store back: /fleet still lists an active alert"
+[[ $(health_code) == 200 && $(dash_health) == healthy ]] || die "store back: /healthz $(health_code), dashboard health $(dash_health)"
+echo "store back: mock-down unreachable alert cleared, /healthz 200, dashboard health healthy"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor

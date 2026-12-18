@@ -76,7 +76,8 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
         "<title>Fleet</title><style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
-        f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p>{freshness(s)}{backlog_line(s, limit)}"
+        f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p>"
+        f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
         f"<p>{totals}</p>"
     )
@@ -106,6 +107,15 @@ def health(
             "store_count": len(got.get("stores", [])),
         }
     return (200 if body["ok"] else 503), {"schema": HEALTH_SCHEMA} | body | {"stale_after_s": stale_after_s}
+
+
+def alerts_line(s: dict[str, Any]) -> str:
+    """Active monitor alerts from the snapshot; empty when there are none or the view scraped live."""
+    alerts = s.get("alerts") or []
+    if not alerts:
+        return ""
+    items = ", ".join(f"{html.escape(str(a['store_id']))} {html.escape(str(a['key']))}" for a in alerts)
+    return f'<p style="background:#ffebe9;padding:4px 8px">active alerts: {items}</p>'
 
 
 def freshness(s: dict[str, Any]) -> str:
