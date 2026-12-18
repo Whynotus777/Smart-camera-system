@@ -22,6 +22,8 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from scs.site import fleet_summary
+
 Fetch = Callable[[str], tuple[int, dict]]  # url -> (http status, json body)
 
 
@@ -108,6 +110,7 @@ class Monitor:
         st = json.loads(cfg.state_path.read_text()) if cfg.state_path.is_file() else {}
         self.since: dict[str, float] = st.get("since", {})  # "<store>|<key>" -> first seen
         self.alerted: set[str] = set(st.get("alerted", []))
+        self.summary: dict | None = st.get("summary")
 
     def _due(self, key: str, now: float) -> bool:
         return key.endswith("|disk") or now - self.since[key] >= self.cfg.down_after_s
@@ -116,7 +119,9 @@ class Monitor:
         """One scrape of every store; returns the alerts it sent."""
         now = now or time.time()
         sent = []
+        rows = []
         for store in self.cfg.stores:
+            rows.append(fleet_summary.row(store.store_id, self._health(store)))
             current = {f"{store.store_id}|{k}": v for k, v in problems(self.cfg, store, self.fetch).items()}
             for key, what in current.items():
                 self.since.setdefault(key, now)
@@ -134,14 +139,25 @@ class Monitor:
                 del self.since[key]
         for alert in sent:
             self.send(alert)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        self.summary = fleet_summary.summarize(rows, stamp)
+        print(fleet_summary.table(self.summary), flush=True)
         self._save()
         return sent
+
+    def _health(self, store: FleetStore) -> dict | None:
+        """The store's /healthz body, or None if it cannot be read."""
+        try:
+            return self.fetch(store.url + "/healthz")[1]
+        except (OSError, ValueError):
+            return None
 
     def _save(self) -> None:
         p = self.cfg.state_path
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"since": self.since, "alerted": sorted(self.alerted)}))
+        state = {"since": self.since, "alerted": sorted(self.alerted), "summary": self.summary}
+        tmp.write_text(json.dumps(state))
         os.replace(tmp, p)
 
     def deliver(self, alert: dict) -> None:
