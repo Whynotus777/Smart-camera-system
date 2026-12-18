@@ -69,3 +69,11 @@ a breach never changes the status code, so the container healthcheck does not re
 `scs_store_privacy_ok`, `scs_store_queue_open`, `scs_store_queue_cap_share`, `scs_store_oldest_open_age_seconds`,
 `scs_store_active_alerts`). It always answers `200`; a missing or stale snapshot shows as `scs_fleet_snapshot_present 0`
 or `scs_fleet_snapshot_stale 1`, and unknown per-store values are left out.
+
+`/api/fleet/stores/<store_id>` returns `scs.fleet_store/1` JSON for one configured store (the id is URL-decoded):
+its state, `up`, `privacy_ok`, queue figures, active alerts and snapshot freshness. It answers `404` JSON for an
+unknown store and `503` JSON when the snapshot is missing.
+
+`prometheus-alerts.yml` holds alerting rules on the `/metrics` gauges: missing or stale snapshot, store down,
+privacy breach (critical, immediate), queue at least 80% of cap, oldest open candidate over an hour, and active
+store alerts. Unit tests check that every metric a rule names is emitted by `/metrics`.

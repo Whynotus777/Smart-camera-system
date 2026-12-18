@@ -155,6 +155,11 @@ wait_health() {  # wait_health STATUS: up to 60 s for the dashboard container to
   die "dashboard container health is $(dash_health), expected $1"
 }
 
+drill() {  # drill STORE: prints "<code> <privacy_ok>" from /api/fleet/stores/STORE
+  local code
+  code=$(curl -s -o "$W/drill.json" -w '%{http_code}' "http://127.0.0.1:8090/api/fleet/stores/$1")
+  echo "$code $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("privacy_ok")))' "$W/drill.json")"
+}
 metric() {  # metric SAMPLE: value of one Prometheus sample line from the dashboard /metrics
   curl -s http://127.0.0.1:8090/metrics > "$W/metrics.txt" || return 1
   awk -v k="$1" '$1 == k {print $2}' "$W/metrics.txt"
@@ -356,6 +361,10 @@ echo "privacy breach: fleet-preflight --fail-on-alerts exit 1 (human and --json)
 metrics_breach 0 1 "privacy breach"
 [[ $(metric 'scs_store_privacy_ok{store="mock-down"}') == 1 ]] || die "privacy breach: /metrics mock-down privacy_ok is not 1"
 echo "privacy breach: /metrics scs_store_privacy_ok mock-store 0, mock-down 1, scs_fleet_privacy_breach_count 1"
+[[ $(drill mock-store) == "200 false" && $(drill mock-down) == "200 true" ]] || die "privacy breach: drilldown mock-store $(drill mock-store), mock-down $(drill mock-down)"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d["schema"]=="scs.fleet_store/1" and d["store_id"]=="mock-down" and d["up"] is True and d["snapshot_present"] is True and d["stale"] is False))' "$W/drill.json" || die "privacy breach: drilldown mock-down JSON unexpected"
+[[ $(drill no-such-store) == "404 null" ]] || die "privacy breach: drilldown no-such-store is not 404"
+echo "privacy breach: /api/fleet/stores/mock-store 200 privacy_ok false, mock-down 200 privacy_ok true, no-such-store 404"
 
 echo "==> privacy recovery: mock-store reports privacy_ok true again"
 rm -f "$W/breach"
@@ -369,6 +378,8 @@ curl -sf http://127.0.0.1:8090/fleet | grep -q 'privacy breach:</b>' && die "pri
 echo "privacy recovery: privacy_breach [] on /healthz and /api/fleet, banner gone, fleet-status exit 0, --fail-on-alerts exit 0"
 metrics_breach 1 0 "privacy recovery"
 echo "privacy recovery: /metrics scs_store_privacy_ok mock-store 1, scs_fleet_privacy_breach_count 0"
+[[ $(drill mock-store) == "200 true" && $(drill no-such-store) == "404 null" ]] || die "privacy recovery: drilldown mock-store $(drill mock-store)"
+echo "privacy recovery: /api/fleet/stores/mock-store 200 privacy_ok true, no-such-store 404"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor

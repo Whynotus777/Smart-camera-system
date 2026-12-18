@@ -11,6 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
@@ -144,13 +145,48 @@ def freshness(s: dict[str, Any]) -> str:
     return f"<p>snapshot age {s['snapshot_age_s']:.0f} s{warn}</p>"
 
 
+STORE_API = "/api/fleet/stores/"
+STORE_SCHEMA = "scs.fleet_store/1"
+DOWN = ("unreachable", "older", "unknown")
+
+
+def store_detail(
+    got: dict[str, Any] | None, snapshot_mode: bool, cfg: FleetConfig, store: str
+) -> tuple[int, dict[str, Any]]:
+    """One store's row, up flag and active alerts plus snapshot freshness; 404 if not configured."""
+    if store not in {x.store_id for x in cfg.stores}:
+        return 404, {"schema": STORE_SCHEMA, "error": f"unknown store {store}"}
+    rows = [r for r in (got or {}).get("stores") or [] if isinstance(r, dict) and r.get("store_id") == store]
+    row = rows[0] if rows else {}
+    alerts = (got or {}).get("alerts") if snapshot_mode else None
+    fresh = {
+        "snapshot_present": got is not None,
+        "at": (got or {}).get("at"),
+        "snapshot_age_s": got.get("snapshot_age_s") if snapshot_mode and got is not None else None,
+        "stale": got is None or (snapshot_mode and bool(got.get("stale"))),
+    }
+    body = {
+        "schema": STORE_SCHEMA,
+        "store_id": store,
+        "state": row.get("state"),
+        "up": bool(row) and row.get("state") not in DOWN,
+        "privacy_ok": row.get("privacy_ok"),
+        "open": row.get("open"),
+        "cap_share": row.get("cap_share"),
+        "oldest_open_age_s": row.get("oldest_open_age_s"),
+        "alerts": [a for a in alerts or [] if isinstance(a, dict) and a.get("store_id") == store],
+    } | fresh
+    return (200 if got is not None else 503), body
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
-            if path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics"):
+            drill = path.startswith(STORE_API)
+            if path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics") and not drill:
                 self.send_error(404)
                 return
             got = (
@@ -172,6 +208,9 @@ def make_handler(
                 if got is not None:
                     s = s | {"privacy_breach": privacy_breach(got)}
                 ctype, body = "application/json", json.dumps(s)
+            elif drill:
+                code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
+                ctype, body = "application/json", json.dumps(d)
             else:
                 ctype, body = (
                     "text/html; charset=utf-8",

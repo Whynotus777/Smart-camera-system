@@ -3,6 +3,7 @@ store labels, missing and stale snapshots, and privacy breach then recovery valu
 
 import math
 import urllib.request
+from pathlib import Path
 
 from test_site_fleet_healthz import write_rows
 from test_site_fleet_snapshot import health
@@ -123,3 +124,51 @@ def test_unknown_paths_still_404(view, tmp_path):
         raise AssertionError("expected 404")
     except urllib.error.HTTPError as e:
         assert e.code == 404
+
+
+RULES = Path(__file__).resolve().parents[2] / "deploy/fleet/prometheus-alerts.yml"
+EXPECTED = {
+    "ScsFleetSnapshotMissing": "scs_fleet_snapshot_present == 0",
+    "ScsFleetSnapshotStale": None,
+    "ScsStoreDown": "scs_store_up == 0",
+    "ScsStorePrivacyBreach": "scs_store_privacy_ok == 0",
+    "ScsStoreQueueHigh": "scs_store_queue_cap_share >= 0.8",
+    "ScsStoreQueueBacklogOld": "scs_store_oldest_open_age_seconds > 3600",
+    "ScsStoreActiveAlerts": "scs_store_active_alerts > 0",
+}
+
+
+def rules():
+    import yaml
+
+    return [r for g in yaml.safe_load(RULES.read_text())["groups"] for r in g["rules"]]
+
+
+def test_alert_rules_are_complete_and_well_formed():
+    import re
+
+    rs = rules()
+    assert {r["alert"] for r in rs} == set(EXPECTED) and len(rs) == len(EXPECTED)
+    for r in rs:
+        assert isinstance(r["expr"], str) and r["expr"]
+        assert re.fullmatch(r"\d+[smh]", str(r["for"])), r
+        assert r["labels"]["severity"] in ("warning", "critical"), r
+        assert isinstance(r["annotations"]["summary"], str) and r["annotations"]["summary"], r
+        if EXPECTED[r["alert"]]:
+            assert r["expr"] == EXPECTED[r["alert"]]
+    breach = next(r for r in rs if r["alert"] == "ScsStorePrivacyBreach")
+    assert breach["labels"]["severity"] == "critical" and breach["for"] == "0m"
+    text = RULES.read_text().lower()
+    assert "http://" not in text and "https://" not in text
+
+
+def test_every_metric_named_in_alert_rules_is_emitted_by_metrics(view, tmp_path):
+    import re
+
+    rows = [FS.row("a", health()), FS.row("b", health(privacy=False))]
+    emitted = set(
+        re.findall(r"^(scs_\w+)", metrics(view({"a": health()}, snap=write_rows(tmp_path, rows))[0])[2], re.M)
+    )
+    for r in rules():
+        named = set(re.findall(r"\bscs_\w+", r["expr"]))
+        assert named and named <= emitted, (r["alert"], named - emitted)
