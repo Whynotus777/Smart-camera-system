@@ -42,6 +42,7 @@ class FleetConfig(BaseModel):
     poll_s: float = Field(default=30, gt=0)  # a dead box pages within down_after_s + poll_s
     state_path: Path = Path("/var/lib/scs-fleet/state.json")
     alert_log: Path = Path("/var/lib/scs-fleet/alerts.jsonl")
+    fleet_backlog_warn: int | None = Field(default=100, ge=1)  # open items across all stores; null disables
     webhook_env: str = "SCS_FLEET_WEBHOOK"  # env var holding a Slack-compatible incoming webhook URL
 
     @classmethod
@@ -151,9 +152,31 @@ class Monitor:
             self.send(alert)
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
         self.summary = fleet_summary.summarize(rows, stamp)
+        fleet_alert = self._fleet_backlog(now)
+        if fleet_alert is not None:
+            self.send(fleet_alert)
+            sent.append(fleet_alert)
         print(fleet_summary.table(self.summary), flush=True)
         self._save()
         return sent
+
+    def _fleet_backlog(self, now: float) -> dict | None:
+        """Fires once when open items across all stores reach fleet_backlog_warn, again when they drop."""
+        key, limit = "fleet-backlog", self.cfg.fleet_backlog_warn
+        total = self.summary["total_open"] if self.summary else 0
+        if limit is not None and total >= limit:
+            self.since.setdefault(key, now)
+            if key not in self.alerted:
+                self.alerted.add(key)
+                return {"ts": now, "store_id": "fleet", "key": "fleet-backlog", "state": "firing",
+                        "text": f"🔴 fleet: {total} open labelling items across all stores (limit {limit})"}
+        elif key in self.since:
+            del self.since[key]
+            if key in self.alerted:
+                self.alerted.discard(key)
+                return {"ts": now, "store_id": "fleet", "key": "fleet-backlog", "state": "resolved",
+                        "text": "✅ fleet: open labelling items back under the fleet limit"}
+        return None
 
     def _save(self) -> None:
         p = self.cfg.state_path

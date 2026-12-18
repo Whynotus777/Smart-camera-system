@@ -278,6 +278,19 @@ def cmd_fleet_summary(a: argparse.Namespace) -> int:
     return 1 if fleet_summary.critical(rep) else 0
 
 
+def cmd_fleet_serve(a: argparse.Namespace) -> int:
+    from scs.site.fleet import FleetConfig
+    from scs.site.fleet_view import serve
+
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    srv = serve(FleetConfig.load(a.config), stop, a.host, a.port)
+    print(f"fleet view on http://{a.host}:{srv.server_address[1]}/fleet", flush=True)
+    stop.wait()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scs.site", description="Store deployment kit")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -352,6 +365,11 @@ def main(argv: list[str] | None = None) -> int:
     fs.add_argument("config")
     fs.add_argument("--out", help="write the scs.fleet_summary/1 JSON here")
     fs.set_defaults(fn=cmd_fleet_summary)
+    fv = sub.add_parser("fleet-serve", help="read-only fleet dashboard: /fleet page and /api/fleet JSON")
+    fv.add_argument("config")
+    fv.add_argument("--host", default="127.0.0.1")
+    fv.add_argument("--port", type=int, default=8090)
+    fv.set_defaults(fn=cmd_fleet_serve)
     a = ap.parse_args(argv)
     return int(a.fn(a))
 
