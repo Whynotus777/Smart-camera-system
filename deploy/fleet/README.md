@@ -56,3 +56,7 @@ open age, privacy), the active alerts and snapshot freshness. `--json` prints `s
 
 `/healthz` returns `scs.fleet_health/1` with `active_alerts`: `200` when the snapshot is present and fresh,
 `503` when it is missing or stale. The Compose healthcheck uses the same endpoint.
+
+It also carries `privacy_breach`, the store ids whose `privacy_ok` is `False` (`[]` when clean);
+a breach never changes the status code, so the container healthcheck does not restart the dashboard.
+`/api/fleet` carries the same list, and `/fleet` shows a `privacy breach:` banner when it is non-empty.

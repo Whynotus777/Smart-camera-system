@@ -200,6 +200,11 @@ done
 echo "fleet-status --max-age: 3600 exit 0; 0, -1, soon exit 2; 0.5 exit 1 and stale at age $AGE s"
 [[ $(active_alerts) == 0 ]] || die "/healthz active_alerts is $(active_alerts), expected 0 while fresh"
 echo "/healthz active_alerts: 0 (fresh)"
+curl -s http://127.0.0.1:8090/healthz > "$W/hz.json"
+python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("privacy_breach") != [])' "$W/hz.json" || die "fresh: /healthz privacy_breach is not []"
+curl -s http://127.0.0.1:8090/api/fleet | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("privacy_breach") != [])' || die "fresh: /api/fleet privacy_breach is not []"
+curl -sf http://127.0.0.1:8090/fleet | grep -q 'privacy breach:</b>' && die "fresh: /fleet shows a privacy-breach banner while clean"
+echo "/healthz and /api/fleet privacy_breach: [] (fresh, clean)"
 
 
 check() {  # check LABEL STALE: /api/fleet stale flag and the /fleet stale warning, plus the fresh mock-store row

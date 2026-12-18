@@ -77,13 +77,19 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         "<title>Fleet</title><style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
         f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p>"
-        f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}"
+        f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
         f"<p>{totals}</p>"
     )
 
 
 HEALTH_SCHEMA = "scs.fleet_health/1"
+
+
+def privacy_breach(got: dict[str, Any] | None) -> list[Any]:
+    """Store ids whose privacy_ok is False in the snapshot or live scrape; empty if there is none."""
+    rows = got.get("stores") if got is not None else None
+    return [r.get("store_id") for r in rows or [] if isinstance(r, dict) and r.get("privacy_ok") is False]
 
 
 def health(
@@ -108,6 +114,7 @@ def health(
         }
     alerts = got.get("alerts") if snapshot_mode and got is not None else None
     body["active_alerts"] = len(alerts) if isinstance(alerts, list) else 0
+    body["privacy_breach"] = privacy_breach(got)  # informational: a breach never changes the status code
     return (200 if body["ok"] else 503), {"schema": HEALTH_SCHEMA} | body | {"stale_after_s": stale_after_s}
 
 
@@ -118,6 +125,15 @@ def alerts_line(s: dict[str, Any]) -> str:
         return ""
     items = ", ".join(f"{html.escape(str(a['store_id']))} {html.escape(str(a['key']))}" for a in alerts)
     return f'<p style="background:#ffebe9;padding:4px 8px">active alerts: {items}</p>'
+
+
+def breach_line(s: dict[str, Any]) -> str:
+    """Privacy-breach banner naming the stores with privacy_ok False; empty when there are none."""
+    breach = privacy_breach(s)
+    if not breach:
+        return ""
+    items = ", ".join(html.escape(str(x)) for x in breach)
+    return f'<p style="background:#ffebe9;padding:4px 8px"><b>privacy breach:</b> {items}</p>'
 
 
 def freshness(s: dict[str, Any]) -> str:
@@ -148,6 +164,8 @@ def make_handler(
                 code, h = health(got, stale_after_s or 2 * cfg.poll_s, snap is not None)
                 ctype, body = "application/json", json.dumps(h)
             elif path == "/api/fleet":
+                if got is not None:
+                    s = s | {"privacy_breach": privacy_breach(got)}
                 ctype, body = "application/json", json.dumps(s)
             else:
                 ctype, body = (
