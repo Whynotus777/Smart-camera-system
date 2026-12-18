@@ -43,6 +43,7 @@ class FleetConfig(BaseModel):
     state_path: Path = Path("/var/lib/scs-fleet/state.json")
     alert_log: Path = Path("/var/lib/scs-fleet/alerts.jsonl")
     fleet_backlog_warn: int | None = Field(default=100, ge=1)  # open items across all stores; null disables
+    summary_path: Path | None = None  # if set, each poll writes its scs.fleet_summary/1 JSON here atomically
     webhook_env: str = "SCS_FLEET_WEBHOOK"  # env var holding a Slack-compatible incoming webhook URL
 
     @classmethod
@@ -164,7 +165,9 @@ class Monitor:
         """Fires once when open items across all stores reach fleet_backlog_warn, again when they drop."""
         key, limit = "fleet-backlog", self.cfg.fleet_backlog_warn
         total = self.summary["total_open"] if self.summary else 0
-        if limit is not None and total >= limit:
+        stores = self.summary["stores"] if self.summary else []
+        held = key in self.alerted and any(r["state"] == "unreachable" for r in stores)
+        if limit is not None and (total >= limit or held):
             self.since.setdefault(key, now)
             if key not in self.alerted:
                 self.alerted.add(key)
@@ -185,6 +188,22 @@ class Monitor:
         state = {"since": self.since, "alerted": sorted(self.alerted), "summary": self.summary}
         tmp.write_text(json.dumps(state))
         os.replace(tmp, p)
+        if out := self.cfg.summary_path:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(".tmp")
+            snap = (self.summary or {}) | {"fleet_backlog": self.backlog_state(), "poll_s": self.cfg.poll_s}
+            tmp.write_text(json.dumps(snap))
+            os.replace(tmp, out)
+
+    def backlog_state(self) -> str:
+        """off (disabled), firing, held (firing but kept open because a store is unreachable), or ok."""
+        if self.cfg.fleet_backlog_warn is None:
+            return "off"
+        if "fleet-backlog" not in self.alerted:
+            return "ok"
+        stores = self.summary["stores"] if self.summary else []
+        low = self.summary is not None and self.summary["total_open"] < self.cfg.fleet_backlog_warn
+        return "held" if low and any(r["state"] == "unreachable" for r in stores) else "firing"
 
     def deliver(self, alert: dict) -> None:
         print(alert["text"], flush=True)

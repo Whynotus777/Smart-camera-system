@@ -171,7 +171,10 @@ def cmd_fleet(a: argparse.Namespace) -> int:
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    run(FleetConfig.load(a.config), stop)
+    cfg = FleetConfig.load(a.config)
+    if a.summary_out:
+        cfg = cfg.model_copy(update={"summary_path": Path(a.summary_out)})
+    run(cfg, stop)
     return 0
 
 
@@ -285,7 +288,7 @@ def cmd_fleet_serve(a: argparse.Namespace) -> int:
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    srv = serve(FleetConfig.load(a.config), stop, a.host, a.port)
+    srv = serve(FleetConfig.load(a.config), stop, a.host, a.port, a.snapshot, a.stale_after)
     print(f"fleet view on http://{a.host}:{srv.server_address[1]}/fleet", flush=True)
     stop.wait()
     return 0
@@ -339,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     cm.set_defaults(fn=cmd_commission)
     fl = sub.add_parser("fleet")
     fl.add_argument("config")
+    fl.add_argument("--summary-out", help="write each poll's summary JSON here (overrides summary_path)")
     fl.set_defaults(fn=cmd_fleet)
     r = sub.add_parser("run")
     r.add_argument("role", choices=list(ROLES))
@@ -369,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
     fv.add_argument("config")
     fv.add_argument("--host", default="127.0.0.1")
     fv.add_argument("--port", type=int, default=8090)
+    fv.add_argument("--snapshot", type=Path, help="serve the monitor's summary_path JSON, no scraping")
+    fv.add_argument("--stale-after", type=float, help="snapshot age in s counted as stale (default 2 polls)")
     fv.set_defaults(fn=cmd_fleet_serve)
     a = ap.parse_args(argv)
     return int(a.fn(a))

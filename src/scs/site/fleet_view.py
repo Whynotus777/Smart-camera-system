@@ -3,10 +3,13 @@ GET /api/fleet returns it as JSON, one live /healthz per store, on 127.0.0.1 by 
 
 from __future__ import annotations
 
+import calendar
 import html
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from scs.site import fleet_summary
@@ -15,7 +18,33 @@ from scs.site.fleet import FleetConfig, http_json
 COLOURS = {"ok": "#1a7f37", "warn": "#9a6700", "critical": "#cf222e", "unreachable": "#cf222e"}
 
 
-def page(s: dict[str, Any]) -> str:
+def backlog_line(s: dict[str, Any], limit: int | None) -> str:
+    """Fleet open total against fleet_backlog_warn; the monitor's snapshot state wins over a live estimate."""
+    if limit is None:
+        return "<p>fleet backlog alert: off</p>"
+    state = s.get("fleet_backlog")
+    if state is None:
+        state = "firing" if s["total_open"] >= limit else "ok"
+    text = f"fleet backlog: {s['total_open']} open across all stores, alert at {limit} ({state})"
+    if state == "held":
+        text += ": kept open because a store is unreachable"
+    colour = {"firing": "#ffebe9", "held": "#fff8c5"}.get(state)
+    return f'<p style="background:{colour};padding:4px 8px">{text}</p>' if colour else f"<p>{text}</p>"
+
+
+def snapshot(path: Path, stale_after_s: float, now: float | None = None) -> dict[str, Any] | None:
+    """The monitor's last saved summary with its age and a stale flag, or None if missing or unreadable."""
+    try:
+        s = json.loads(path.read_text())
+        age = (time.time() if now is None else now) - calendar.timegm(
+            time.strptime(s["at"], "%Y-%m-%dT%H:%M:%SZ")
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return s | {"snapshot_age_s": round(max(age, 0.0), 1), "stale": age > stale_after_s}
+
+
+def page(s: dict[str, Any], limit: int | None = 100) -> str:
     """The operator table as HTML; rows are tinted for warn, critical, privacy breach or unreachable."""
     rows = []
     for r in s["stores"]:
@@ -47,25 +76,45 @@ def page(s: dict[str, Any]) -> str:
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
         "<title>Fleet</title><style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
-        f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p><table><tr>{head}</tr>{''.join(rows)}</table>"
+        f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p>{freshness(s)}{backlog_line(s, limit)}"
+        f"<table><tr>{head}</tr>{''.join(rows)}</table>"
         f"<p>{totals}</p>"
     )
 
 
-def make_handler(cfg: FleetConfig) -> type[BaseHTTPRequestHandler]:
+def freshness(s: dict[str, Any]) -> str:
+    """Snapshot age line, with a stale warning; empty for a live scrape."""
+    if "snapshot_age_s" not in s:
+        return ""
+    warn = ' <b style="color:#cf222e">STALE: the monitor has not written recently</b>' if s["stale"] else ""
+    return f"<p>snapshot age {s['snapshot_age_s']:.0f} s{warn}</p>"
+
+
+def make_handler(
+    cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
             if path not in ("/", "/fleet", "/api/fleet"):
                 self.send_error(404)
                 return
-            s = fleet_summary.scrape(cfg.stores, http_json)
+            got = (
+                fleet_summary.scrape(cfg.stores, http_json)
+                if snap is None
+                else snapshot(snap, stale_after_s or 2 * cfg.poll_s)
+            )
+            s: dict[str, Any] = got if got is not None else {"error": "snapshot unavailable"}
+            code = 200 if got is not None else 503
             if path == "/api/fleet":
                 ctype, body = "application/json", json.dumps(s)
             else:
-                ctype, body = "text/html; charset=utf-8", page(s)
+                ctype, body = (
+                    "text/html; charset=utf-8",
+                    (page(s, cfg.fleet_backlog_warn) if code == 200 else "<p>snapshot unavailable</p>"),
+                )
             data = body.encode()
-            self.send_response(200)
+            self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -79,10 +128,15 @@ def make_handler(cfg: FleetConfig) -> type[BaseHTTPRequestHandler]:
 
 
 def serve(
-    cfg: FleetConfig, stop: threading.Event, host: str = "127.0.0.1", port: int = 8090
+    cfg: FleetConfig,
+    stop: threading.Event,
+    host: str = "127.0.0.1",
+    port: int = 8090,
+    snapshot: Path | None = None,
+    stale_after_s: float | None = None,
 ) -> ThreadingHTTPServer:
     """Start the fleet view on a daemon thread; it shuts down when `stop` is set."""
-    srv = ThreadingHTTPServer((host, port), make_handler(cfg))
+    srv = ThreadingHTTPServer((host, port), make_handler(cfg, snapshot, stale_after_s))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     def stopper() -> None:
