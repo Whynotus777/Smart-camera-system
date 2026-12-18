@@ -2,3 +2,6 @@
 services:
   fleet-monitor:
     network_mode: host
+  fleet-dashboard:  # 4 s stale threshold (2 polls of 2 s) keeps the stale check short
+    command: [fleet-serve, /opt/scs/configs/fleet.yaml, --snapshot, /var/lib/scs-fleet/summary.json,
+              --host, 127.0.0.1, --port, "8090", --stale-after, "4"]
