@@ -236,6 +236,23 @@ def cmd_queue(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_preflight(a: argparse.Namespace) -> int:
+    import json
+
+    from scs.site.preflight import preflight
+
+    rep = preflight([Path(c) for c in a.config])
+    if a.out:
+        Path(a.out).write_text(json.dumps(rep, indent=1))
+    for s in rep["stores"]:
+        print(f"{s.get('site_id', s['config'])}: {s['result']}")
+        for c in s["checks"]:
+            print(f"  {c['check']:16s} {c['result']:4s} {c['detail']}")
+    if rep["duplicate_site_ids"]:
+        print(f"duplicate site_id across stores: {', '.join(rep['duplicate_site_ids'])}")
+    return 0 if rep["passed"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scs.site", description="Store deployment kit")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -296,6 +313,10 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("label", nargs="?", help="label: yes, no or unclear")
     q.add_argument("--out", default="queue_sheet.png", help="sheet or export: output file")
     q.set_defaults(fn=cmd_queue)
+    pf = sub.add_parser("preflight", help="offline check of one or more store configs")
+    pf.add_argument("config", nargs="+")
+    pf.add_argument("--out", help="write the versioned JSON report here")
+    pf.set_defaults(fn=cmd_preflight)
     a = ap.parse_args(argv)
     return int(a.fn(a))
 

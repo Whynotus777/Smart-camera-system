@@ -45,7 +45,7 @@ def summary(store_dir: Path) -> dict[str, Any]:
         "yes": counts["yes"],
         "no": counts["no"],
         "unclear": counts["unclear"],
-        "with_thumbnail": sum(r["thumbnail"] is not None for r in all_rows),
+        "with_thumbnail": sum(r.get("thumbnail") is not None for r in all_rows),
     }
 
 
