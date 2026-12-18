@@ -77,3 +77,20 @@ def test_healthz_stays_200_while_the_store_unreachable_alert_is_active(view, tmp
     api = json.loads(get(base + "/api/fleet")[1])
     assert unreachable(api) == [("b", "unreachable")]
     assert "active alerts: b unreachable" in get(base + "/fleet")[1]
+
+
+def test_healthz_active_alerts_goes_0_to_1_while_unreachable_then_back_to_0(view, tmp_path):
+    out, bodies, sent, mon = run(tmp_path / "m")
+    now = time.time()
+    mon.step(now)
+    base, _ = view({"a": health()}, snap=out)
+    count = lambda: json.loads(get(base + "/healthz")[1])["active_alerts"]  # noqa: E731
+    assert get(base + "/healthz")[0] == 200 and count() == 0
+    bodies["b"] = None
+    mon.step(now + 1)
+    assert count() == 0  # unreachable, but not yet down_after_s
+    mon.step(now + 61)
+    assert get(base + "/healthz")[0] == 200 and count() == 1
+    bodies["b"] = health()
+    mon.step(now + 63)
+    assert get(base + "/healthz")[0] == 200 and count() == 0

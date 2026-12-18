@@ -102,9 +102,12 @@ wait_health() {  # wait_health STATUS: up to 60 s for the dashboard container to
 }
 
 health_code() { curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthz; }
+active_alerts() { curl -s http://127.0.0.1:8090/healthz | python3 -c 'import json,sys; print(json.load(sys.stdin).get("active_alerts"))'; }
 [[ $(health_code) == 200 ]] || die "/healthz was not 200 while the snapshot is fresh"
 wait_health healthy
 echo "dashboard health: $(dash_health) (fresh)"
+[[ $(active_alerts) == 0 ]] || die "/healthz active_alerts is $(active_alerts), expected 0 while fresh"
+echo "/healthz active_alerts: 0 (fresh)"
 
 
 check() {  # check LABEL STALE: /api/fleet stale flag and the /fleet stale warning, plus the fresh mock-store row
@@ -161,7 +164,8 @@ curl -sf http://127.0.0.1:8090/fleet | grep -q 'active alerts:.*mock-down unreac
 [[ $(health_code) == 200 ]] || die "store down: /healthz was not 200 while the unreachable alert is active"
 sleep 5
 [[ $(dash_health) == healthy ]] || die "store down: dashboard container health is $(dash_health) while the unreachable alert is active"
-echo "store down: mock-down unreachable alert active, /healthz $(health_code), dashboard health $(dash_health)"
+[[ $(active_alerts) == 1 ]] || die "store down: /healthz active_alerts is $(active_alerts), expected 1"
+echo "store down: mock-down unreachable alert active, /healthz $(health_code) active_alerts 1, dashboard health $(dash_health)"
 
 echo "==> store back: restart the second store"
 python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
@@ -169,7 +173,9 @@ wait_alerts 0
 python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); rows={r["store_id"]: r["state"] for r in s["stores"]}; sys.exit(rows != {"mock-store": "ok", "mock-down": "ok"} or s["stale"] is not False)' "$W/api.json" || die "store back: stores not both ok on a fresh snapshot"
 curl -sf http://127.0.0.1:8090/fleet | grep -q 'active alerts:' && die "store back: /fleet still lists an active alert"
 [[ $(health_code) == 200 && $(dash_health) == healthy ]] || die "store back: /healthz $(health_code), dashboard health $(dash_health)"
+[[ $(active_alerts) == 0 ]] || die "store back: /healthz active_alerts is $(active_alerts), expected 0"
 echo "store back: mock-down unreachable alert cleared, /healthz 200, dashboard health healthy"
+echo "/healthz active_alerts: 0 fresh -> 1 store down -> 0 store back"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor

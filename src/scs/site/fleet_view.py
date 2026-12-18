@@ -106,6 +106,8 @@ def health(
             "age_s": got["snapshot_age_s"],
             "store_count": len(got.get("stores", [])),
         }
+    alerts = got.get("alerts") if snapshot_mode and got is not None else None
+    body["active_alerts"] = len(alerts) if isinstance(alerts, list) else 0
     return (200 if body["ok"] else 503), {"schema": HEALTH_SCHEMA} | body | {"stale_after_s": stale_after_s}
 
 
