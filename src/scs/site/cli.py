@@ -308,7 +308,12 @@ def cmd_fleet_preflight(a: argparse.Namespace) -> int:
     for c in rep["checks"]:
         print(f"  {c['check']:20s} {c['result']:4s} {c['detail']}")
     alerts = rep["alerts"]
-    print(f"  {'alerts':20s} {len(alerts)} active" + (":" if alerts else ""))
+    if rep["alerts_source"] == "none":
+        origin = " (from none: no persisted snapshot or state)"
+    else:
+        fresh = "stale" if rep["snapshot_stale"] else "fresh"
+        origin = f" (from {rep['alerts_source']}, age {rep['snapshot_age_s']:.0f}s, {fresh})"
+    print(f"  {'alerts':20s} {len(alerts)} active{origin}" + (":" if alerts else ""))
     for al in alerts:
         print(f"    ! {al.get('store_id')}: {al.get('key')} still active")
     return 0 if rep["passed"] else 1

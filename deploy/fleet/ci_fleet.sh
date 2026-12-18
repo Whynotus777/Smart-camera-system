@@ -52,6 +52,18 @@ assert alert in out and warn in out and enable in out, out
 assert out.index(alert) < out.index(enable) and out.index(warn) < out.index(enable), out
 EOF
 echo "install dry run: persisted mock-down unreachable alert shown before enable --now, exit 0"
+grep -q 'alerts               0 active (from none' "$W/dry.log" || die "dry run did not report alerts from none"
+grep -q '(from state, age [0-9]*s, fresh)' "$W/persist.log" || die "dry run did not report the persisted state as fresh"
+touch -d '20 minutes ago' "$W/persist/state.json"
+deploy/fleet/install.sh --dry-run --config "$W/persist/fleet.yaml" > "$W/persist_stale.log" || die "dry run failed on a valid config with stale persisted state"
+python3 - "$W/persist_stale.log" <<'EOF' || die "dry run did not show the stale persisted state before enabling units"
+import re, sys
+out = open(sys.argv[1]).read()
+m = re.search(r"\(from state, age (\d+)s, stale\):", out)
+assert m and int(m.group(1)) >= 1199, out
+assert "! mock-down: unreachable still active" in out and out.index(m.group(0)) < out.index("enable --now"), out
+EOF
+echo "install dry run: persisted state shown fresh, then stale after 20 min, before enable --now, exit 0"
 
 echo "==> mock store on 127.0.0.1:$MOCK_PORT"
 cat > "$W/mock.py" <<'EOF'
@@ -200,7 +212,7 @@ import json, sys
 r, text = json.load(open(sys.argv[1])), open(sys.argv[2]).read()
 assert r["passed"] is True, r
 assert [(a["store_id"], a["key"]) for a in r["alerts"]] == [("mock-down", "unreachable")], r
-assert "1 active:" in text and "! mock-down: unreachable still active" in text, text
+assert "1 active (from " in text and "! mock-down: unreachable still active" in text, text
 EOF
 echo "store down: fleet-preflight passed and lists mock-down unreachable as still active"
 

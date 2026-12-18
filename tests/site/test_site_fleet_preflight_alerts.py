@@ -37,7 +37,8 @@ def test_an_active_unreachable_alert_is_surfaced_and_preflight_still_passes(tmp_
     assert json.loads(capsys.readouterr().out)["alerts"] == [ALERT]
     assert cli.main(["fleet-preflight", str(p)]) == 0
     out = capsys.readouterr().out
-    assert "alerts               1 active:" in out and "! b: unreachable still active" in out
+    assert "alerts               1 active (from summary, age 0s, fresh):" in out
+    assert "! b: unreachable still active" in out
 
 
 def test_alerts_fall_back_to_the_monitor_state_when_the_snapshot_is_absent(tmp_path):

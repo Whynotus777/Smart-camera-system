@@ -4,8 +4,10 @@ snapshot directory, the alerts still active in the monitor's snapshot or state, 
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -39,25 +41,47 @@ def snapshot_dir(path: Any) -> dict[str, Any]:
 DEPLOYED_DIR = Path("/var/lib/scs-fleet")  # where the systemd units and compose stack keep state and snapshot
 
 
-def active_alerts(raw: dict[str, Any]) -> list[dict[str, Any]]:
-    """Fired, unresolved alerts: from the monitor's snapshot if it lists them, else from its state file."""
-    snap = Path(raw.get("summary_path") or DEPLOYED_DIR / "summary.json")
+def _read(path: Path) -> tuple[Any, float | None]:
+    """Parsed JSON and file mtime, or (None, None) if missing or unreadable."""
     try:
-        alerts = json.loads(snap.read_text()).get("alerts")
-        if isinstance(alerts, list):
-            return [a for a in alerts if isinstance(a, dict)]
-    except (OSError, ValueError, AttributeError):
-        pass
+        return json.loads(path.read_text()), path.stat().st_mtime
+    except (OSError, ValueError):
+        return None, None
+
+
+def _snapshot_time(snap: dict[str, Any], mtime: float) -> float:
     try:
-        st = json.loads(Path(raw.get("state_path") or DEPLOYED_DIR / "state.json").read_text())
-        since = st.get("since", {})
-        return [
-            {"store_id": k.split("|", 1)[0] if "|" in k else "fleet", "key": k.split("|", 1)[-1],
-             "since": since.get(k)}
-            for k in sorted(st.get("alerted", []))
-        ]
-    except (OSError, ValueError, AttributeError, TypeError):
-        return []
+        return calendar.timegm(time.strptime(snap["at"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (KeyError, TypeError, ValueError):
+        return mtime
+
+
+def persisted(raw: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    """Active alerts plus their source (summary, state or none), age and staleness (older than 2 poll_s)."""
+    now = time.time() if now is None else now
+    source, alerts, written = "none", [], None
+    snap, mtime = _read(Path(raw.get("summary_path") or DEPLOYED_DIR / "summary.json"))
+    if isinstance(snap, dict) and isinstance(snap.get("alerts"), list) and mtime is not None:
+        source, written = "summary", _snapshot_time(snap, mtime)
+        alerts = [a for a in snap["alerts"] if isinstance(a, dict)]
+    else:
+        st, mtime = _read(Path(raw.get("state_path") or DEPLOYED_DIR / "state.json"))
+        if isinstance(st, dict) and mtime is not None and isinstance(st.get("alerted", []), list):
+            source, written, since = "state", mtime, st.get("since", {})
+            alerts = [
+                {
+                    "store_id": k.split("|", 1)[0] if "|" in k else "fleet",
+                    "key": k.split("|", 1)[-1],
+                    "since": since.get(k) if isinstance(since, dict) else None,
+                }
+                for k in sorted(st.get("alerted", []))
+                if isinstance(k, str)
+            ]
+    poll = raw.get("poll_s", 30)
+    poll = poll if isinstance(poll, int | float) and not isinstance(poll, bool) and poll > 0 else 30
+    age = None if written is None else round(max(now - written, 0.0), 1)
+    stale = None if age is None else age > 2 * poll
+    return {"alerts": alerts, "alerts_source": source, "snapshot_age_s": age, "snapshot_stale": stale}
 
 
 def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
@@ -68,7 +92,7 @@ def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
     except (OSError, yaml.YAMLError) as e:
         raw, err = None, f"cannot read config ({type(e).__name__})"
     if not isinstance(raw, dict):
-        return {"schema": SCHEMA, "checks": [check("config", [err], "")], "passed": False, "alerts": []}
+        return {"schema": SCHEMA, "checks": [check("config", [err], "")], "passed": False} | persisted({})
     stores: list[Any] = raw["stores"] if isinstance(raw.get("stores"), list) else []
     ids = [s.get("store_id") if isinstance(s, dict) else None for s in stores]
     bad_ids = [] if stores else ["no stores"]
@@ -126,5 +150,4 @@ def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
         "schema": SCHEMA,
         "checks": checks,
         "passed": all(c["result"] != "fail" for c in checks),
-        "alerts": active_alerts(raw),  # informational: an active alert never fails preflight
-    }
+    } | persisted(raw)  # informational: active alerts and staleness never fail preflight
