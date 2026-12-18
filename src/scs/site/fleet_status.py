@@ -12,6 +12,7 @@ import yaml
 from scs.site.fleet_preflight import DEPLOYED_DIR, _read, persisted
 
 SCHEMA = "scs.fleet_status/1"
+FIGURES = ("cap_share", "oldest_open_age_s", "privacy_ok")  # queue and privacy fields persisted per store
 
 
 def fleet_status(config: str | Path, store: str | None = None) -> dict[str, Any]:
@@ -28,6 +29,7 @@ def fleet_status(config: str | Path, store: str | None = None) -> dict[str, Any]
     rows = snap.get("stores", []) if isinstance(snap, dict) else []
     stores = [
         {"store_id": r.get("store_id"), "state": r.get("state"), "open": r.get("open")}
+        | {k: r.get(k) for k in FIGURES}  # None when an older snapshot or an unreachable store lacks it
         for r in rows
         if isinstance(r, dict)
     ]
@@ -72,7 +74,18 @@ def render(rep: dict[str, Any]) -> str:
     lines = [head]
     for s in rep["stores"]:
         opened = "-" if s["open"] is None else str(s["open"])
-        lines.append(f"  {str(s['store_id']):16s} {str(s['state']):12s} open {opened}")
+        share = s.get("cap_share")
+        cap = "-" if not isinstance(share, int | float) else f"{share * 100:.0f}%"
+        age = s.get("oldest_open_age_s")
+        if not isinstance(age, int | float):
+            oldest = "-"
+        else:
+            oldest = f"{age / 86400:.1f}d" if age >= 86400 else f"{age / 3600:.1f}h"
+        priv = {True: "ok", False: "BREACH"}.get(s.get("privacy_ok"), "unknown")
+        lines.append(
+            f"  {str(s['store_id']):16s} {str(s['state']):12s} open {opened}  "
+            f"fullest cap {cap}  oldest {oldest}  privacy {priv}"
+        )
     if not rep["stores"]:
         lines.append("  (no store rows: the monitor has not written a snapshot)")
     lines.append(f"active alerts: {len(rep['alerts'])}")

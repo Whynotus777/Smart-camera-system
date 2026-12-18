@@ -100,3 +100,66 @@ def test_unknown_store_filter_exits_2(tmp_path, capsys):
     full_snapshot(tmp_path, [OK], [])
     assert cli.main(["fleet-status", str(config(tmp_path)), "--store", "nope"]) == 2
     assert "unknown store nope" in capsys.readouterr().out
+
+
+FULL_A = {
+    "store_id": "a",
+    "state": "warn",
+    "open": 12,
+    "cap_share": 0.8,
+    "oldest_open_age_s": 90000.0,
+    "privacy_ok": True,
+}
+BREACH_B = {
+    "store_id": "b",
+    "state": "ok",
+    "open": 2,
+    "cap_share": 0.25,
+    "oldest_open_age_s": 3600.0,
+    "privacy_ok": False,
+}
+
+
+def test_queue_and_privacy_figures_in_json_and_human_output(tmp_path, capsys):
+    full_snapshot(tmp_path, [FULL_A, BREACH_B], [])
+    p = str(config(tmp_path))
+    assert cli.main(["fleet-status", p, "--json"]) == 0
+    rows = {s["store_id"]: s for s in json.loads(capsys.readouterr().out)["stores"]}
+    assert rows["a"] == FULL_A and rows["b"] == BREACH_B
+    assert rows["a"]["open"] == 12  # existing keys unchanged
+    cli.main(["fleet-status", p])
+    out = capsys.readouterr().out
+    assert "a                warn         open 12  fullest cap 80%  oldest 1.0d  privacy ok" in out
+    assert "b                ok           open 2  fullest cap 25%  oldest 1.0h  privacy BREACH" in out
+
+
+def test_store_filter_keeps_that_stores_figures(tmp_path, capsys):
+    full_snapshot(tmp_path, [FULL_A, BREACH_B], [])
+    p = str(config(tmp_path))
+    assert cli.main(["fleet-status", p, "--store", "b", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["stores"] == [BREACH_B]
+    cli.main(["fleet-status", p, "--store", "a"])
+    out = capsys.readouterr().out
+    assert "fullest cap 80%" in out and "privacy BREACH" not in out
+
+
+def test_unreachable_and_partial_snapshot_rows_show_dashes_without_crashing(tmp_path, capsys):
+    partial = {"store_id": "a", "state": "older", "open": None}  # older snapshot without the optional keys
+    unreachable = {
+        "store_id": "b",
+        "state": "unreachable",
+        "open": None,
+        "cap_share": None,
+        "oldest_open_age_s": None,
+        "privacy_ok": None,
+    }
+    full_snapshot(tmp_path, [partial, unreachable], [])
+    p = str(config(tmp_path))
+    assert cli.main(["fleet-status", p, "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["stores"]
+    assert all(r["cap_share"] is None and r["privacy_ok"] is None for r in rows)
+    cli.main(["fleet-status", p])
+    out = capsys.readouterr().out
+    assert out.count("fullest cap -  oldest -  privacy unknown") == 2
+    assert cli.main(["fleet-status", p, "--store", "b"]) == 1  # unreachable store, figures still render

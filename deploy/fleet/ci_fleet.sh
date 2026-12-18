@@ -176,6 +176,10 @@ status_json
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["schema"]=="scs.fleet_status/1" and r["alerts"]==[] and r["snapshot_stale"] is False and len(r["stores"])==2))' "$W/status.json" || die "fresh: fleet-status --json unexpected"
 grep -q 'active alerts: 0' "$W/status.txt" || die "fresh: fleet-status human output missing active alerts: 0"
 echo "fleet-status fresh: exit 0, alerts [], 2 stores"
+status_json
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not all((s["open"], s["cap_share"], s["oldest_open_age_s"], s["privacy_ok"]) == (7, 0.25, 3600.0, True) for s in r["stores"]))' "$W/status.json" || die "fresh: fleet-status --json missing queue/privacy figures"
+[[ $(grep -c 'open 7  fullest cap 25%  oldest 1.0h  privacy ok' "$W/status.txt") == 2 ]] || die "fresh: fleet-status human output missing queue/privacy figures"
+echo "fleet-status figures: both stores open 7, fullest cap 25%, oldest 1.0h, privacy ok"
 [[ $(active_alerts) == 0 ]] || die "/healthz active_alerts is $(active_alerts), expected 0 while fresh"
 echo "/healthz active_alerts: 0 (fresh)"
 
@@ -256,6 +260,11 @@ grep -q '! mock-down: unreachable' "$W/status.txt" || die "store down: fleet-sta
 [[ $(status_run "$W/status.txt" --store mock-down) == 1 && $(status_run "$W/status.txt" --store mock-down --json) == 1 ]] || die "store down: --store mock-down did not exit 1"
 [[ $(status_run "$W/status.txt" --store mock-store) == 0 && $(status_run "$W/status.txt" --store mock-store --json) == 0 ]] || die "store down: --store mock-store did not exit 0"
 echo "store down: fleet-status exit 1 (mock-down unreachable, alert active); --store mock-down exit 1; --store mock-store exit 0"
+status_json --store mock-down
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); s=r["stores"][0]; sys.exit(not (s["store_id"]=="mock-down" and s["open"] is None and s["cap_share"] is None and s["privacy_ok"] is None))' "$W/status.json" || die "store down: --store mock-down figures are not null"
+status_run "$W/status.txt" --store mock-store >/dev/null
+grep -q 'mock-store       ok           open 7  fullest cap 25%  oldest 1.0h  privacy ok' "$W/status.txt" || die "store down: --store mock-store did not show its queue/privacy figures"
+echo "store down: fleet-status figures null for unreachable mock-down, intact for mock-store"
 
 echo "==> store back: restart the second store"
 python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
