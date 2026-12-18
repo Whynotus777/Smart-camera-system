@@ -5,3 +5,9 @@ services:
   fleet-dashboard:  # 4 s stale threshold (2 polls of 2 s) keeps the stale check short
     command: [fleet-serve, /opt/scs/configs/fleet.yaml, --snapshot, /var/lib/scs-fleet/summary.json,
               --host, 127.0.0.1, --port, "8090", --stale-after, "4"]
+    healthcheck:  # same /healthz check as docker-compose.fleet.yml, polled tightly so status flips within seconds
+      test: [CMD, python, -c, "import socket, sys; s = socket.create_connection(('127.0.0.1', 8090), 3); s.sendall(b'GET /healthz HTTP/1.0\\r\\n\\r\\n'); sys.exit(b' 200 ' not in s.recv(64))"]
+      interval: 2s
+      timeout: 3s
+      retries: 1
+      start_period: 2s

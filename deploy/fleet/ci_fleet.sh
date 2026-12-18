@@ -82,8 +82,22 @@ assert (row["store_id"], row["open"], row["privacy_ok"], row["state"]) == ("mock
 assert s["total_open"] == 7, s
 EOF
 curl -sf http://127.0.0.1:8090/fleet | grep -q 'fleet backlog:' || die "/fleet did not render the backlog banner"
+dash_health() {  # the dashboard container's Docker health status
+  "${DOCKER[@]}" inspect --format '{{.State.Health.Status}}' "$("${COMPOSE[@]}" ps -q fleet-dashboard)"
+}
+
+wait_health() {  # wait_health STATUS: up to 60 s for the dashboard container to reach STATUS
+  for _ in $(seq 30); do
+    [[ $(dash_health) == "$1" ]] && return 0
+    sleep 2
+  done
+  die "dashboard container health is $(dash_health), expected $1"
+}
+
 health_code() { curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthz; }
 [[ $(health_code) == 200 ]] || die "/healthz was not 200 while the snapshot is fresh"
+wait_health healthy
+echo "dashboard health: $(dash_health) (fresh)"
 
 
 check() {  # check LABEL STALE: /api/fleet stale flag and the /fleet stale warning, plus the fresh mock-store row
@@ -105,6 +119,8 @@ echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 sleep 7
 check "monitor stopped" true
 [[ $(health_code) == 503 ]] || die "/healthz was not 503 while the snapshot is stale"
+wait_health unhealthy
+echo "dashboard health: $(dash_health) (monitor stopped)"
 
 echo "==> recovery: restart the monitor"
 "${COMPOSE[@]}" start fleet-monitor
@@ -115,5 +131,7 @@ for _ in $(seq 30); do
 done
 check "monitor restarted" false
 [[ $(health_code) == 200 ]] || die "/healthz was not 200 after the monitor restarted"
+wait_health healthy
+echo "dashboard health: $(dash_health) (monitor restarted)"
 echo "/healthz: 200 fresh -> 503 stale -> 200 recovered"
 echo "==> fleet stack CI passed"
