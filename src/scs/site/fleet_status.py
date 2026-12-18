@@ -15,7 +15,9 @@ SCHEMA = "scs.fleet_status/1"
 FIGURES = ("cap_share", "oldest_open_age_s", "privacy_ok")  # queue and privacy fields persisted per store
 
 
-def fleet_status(config: str | Path, store: str | None = None) -> dict[str, Any]:
+def fleet_status(
+    config: str | Path, store: str | None = None, max_age: float | None = None
+) -> dict[str, Any]:
     """Per-store rows from the snapshot plus persisted alerts and freshness; error is set if unreadable."""
     try:
         raw = yaml.safe_load(Path(config).read_text())
@@ -44,7 +46,16 @@ def fleet_status(config: str | Path, store: str | None = None) -> dict[str, Any]
         "snapshot_age_s": p["snapshot_age_s"],
         "snapshot_stale": p["snapshot_stale"],
     }
+    if max_age is not None:  # operator override of the 2-poll staleness budget
+        age = rep["snapshot_age_s"]
+        rep |= {"max_age_s": max_age, "snapshot_stale": None if age is None else age > max_age}
+    rep["privacy_breach"] = breaches(stores)
     return rep if store is None else only_store(rep, raw, store)
+
+
+def breaches(stores: list[dict[str, Any]]) -> list[Any]:
+    """Store ids whose persisted privacy_ok is False (fail closed: a breach is never reported as ok)."""
+    return [s["store_id"] for s in stores if s.get("privacy_ok") is False]
 
 
 def only_store(rep: dict[str, Any], raw: dict[str, Any], store: str) -> dict[str, Any]:
@@ -58,6 +69,7 @@ def only_store(rep: dict[str, Any], raw: dict[str, Any], store: str) -> dict[str
         "stores": stores,
         "unreachable": [x for x in rep["unreachable"] if x == store],
         "alerts": [a for a in rep["alerts"] if a.get("store_id") == store],
+        "privacy_breach": breaches(stores),
     }
 
 
@@ -88,17 +100,20 @@ def render(rep: dict[str, Any]) -> str:
         )
     if not rep["stores"]:
         lines.append("  (no store rows: the monitor has not written a snapshot)")
+    if rep["privacy_breach"]:
+        lines.append("privacy breach: " + ", ".join(map(str, rep["privacy_breach"])) + " (exit 1)")
     lines.append(f"active alerts: {len(rep['alerts'])}")
     lines += [f"  ! {a.get('store_id')}: {a.get('key')}" for a in rep["alerts"]]
     return "\n".join(lines)
 
 
 def exit_code(rep: dict[str, Any]) -> int:
-    """2 if the config is unreadable; 1 if nothing persisted, snapshot stale, or alerts active."""
+    """2 if the config is unreadable; 1 if nothing persisted, stale, alerts active, or a privacy breach."""
     if rep["error"]:
         return 2
     bad = rep["alerts_source"] == "none" or rep["snapshot_stale"] or bool(rep["alerts"])
     bad = bad or ("store" in rep and bool(rep["unreachable"]))
+    bad = bad or bool(rep["privacy_breach"])
     return 1 if bad else 0
 
 

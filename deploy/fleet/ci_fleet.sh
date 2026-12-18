@@ -180,6 +180,24 @@ status_json
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not all((s["open"], s["cap_share"], s["oldest_open_age_s"], s["privacy_ok"]) == (7, 0.25, 3600.0, True) for s in r["stores"]))' "$W/status.json" || die "fresh: fleet-status --json missing queue/privacy figures"
 [[ $(grep -c 'open 7  fullest cap 25%  oldest 1.0h  privacy ok' "$W/status.txt") == 2 ]] || die "fresh: fleet-status human output missing queue/privacy figures"
 echo "fleet-status figures: both stores open 7, fullest cap 25%, oldest 1.0h, privacy ok"
+[[ $(status_run "$W/status.txt" --max-age 3600) == 0 ]] || die "fresh: fleet-status --max-age 3600 did not exit 0"
+for bad in 0 -1 soon; do
+  [[ $(status_run "$W/status.txt" --max-age "$bad") == 2 ]] || die "fresh: fleet-status --max-age $bad did not exit 2"
+done
+for _ in $(seq 30); do  # the snapshot ages up to one 2 s poll; wait until it is older than 0.5 s
+  status_json
+  AGE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["snapshot_age_s"])' "$W/status.json")
+  python3 -c 'import sys; sys.exit(not float(sys.argv[1]) > 0.5)' "$AGE" && break
+  sleep 0.2
+done
+RC=0
+for _ in $(seq 20); do  # retry if the monitor rewrote the snapshot between the age read and the check
+  RC=$(status_run "$W/status.txt" --max-age 0.5)
+  [[ $RC == 1 ]] && grep -q ', stale' "$W/status.txt" && break
+  sleep 0.3
+done
+[[ $RC == 1 ]] || die "fresh: fleet-status --max-age 0.5 did not exit 1 (last exit $RC)"
+echo "fleet-status --max-age: 3600 exit 0; 0, -1, soon exit 2; 0.5 exit 1 and stale at age $AGE s"
 [[ $(active_alerts) == 0 ]] || die "/healthz active_alerts is $(active_alerts), expected 0 while fresh"
 echo "/healthz active_alerts: 0 (fresh)"
 

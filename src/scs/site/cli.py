@@ -22,6 +22,7 @@ stops recording. SIGTERM/SIGINT set a stop event; every role exits cleanly from 
 from __future__ import annotations
 
 import argparse
+import math
 import signal
 import sys
 import threading
@@ -297,7 +298,10 @@ def cmd_fleet_serve(a: argparse.Namespace) -> int:
 def cmd_fleet_status(a: argparse.Namespace) -> int:
     from scs.site import fleet_status
 
-    rep = fleet_status.fleet_status(a.config, a.store)
+    if a.max_age is not None and not (math.isfinite(a.max_age) and a.max_age > 0):
+        print("fleet-status: --max-age must be a positive number of seconds")
+        return 2
+    rep = fleet_status.fleet_status(a.config, a.store, a.max_age)
     print(fleet_status.as_json(rep) if a.json else fleet_status.render(rep))
     return fleet_status.exit_code(rep)
 
@@ -414,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     fs.add_argument("config")
     fs.add_argument("--json", action="store_true", help="print the scs.fleet_status/1 JSON")
     fs.add_argument("--store", help="show only this store and its alerts")
+    fs.add_argument("--max-age", type=float, help="stale when the snapshot is older than this many seconds")
     fs.set_defaults(fn=cmd_fleet_status)
     fp = sub.add_parser("fleet-preflight", help="check a central fleet config before bring-up")
     fp.add_argument("config")
