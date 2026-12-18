@@ -294,6 +294,14 @@ def cmd_fleet_serve(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fleet_status(a: argparse.Namespace) -> int:
+    from scs.site import fleet_status
+
+    rep = fleet_status.fleet_status(a.config)
+    print(fleet_status.as_json(rep) if a.json else fleet_status.render(rep))
+    return fleet_status.exit_code(rep)
+
+
 def cmd_fleet_preflight(a: argparse.Namespace) -> int:
     import json
 
@@ -402,6 +410,10 @@ def main(argv: list[str] | None = None) -> int:
     fv.add_argument("--snapshot", type=Path, help="serve the monitor's summary_path JSON, no scraping")
     fv.add_argument("--stale-after", type=float, help="snapshot age in s counted as stale (default 2 polls)")
     fv.set_defaults(fn=cmd_fleet_serve)
+    fs = sub.add_parser("fleet-status", help="per-store fleet status from the persisted snapshot, no network")
+    fs.add_argument("config")
+    fs.add_argument("--json", action="store_true", help="print the scs.fleet_status/1 JSON")
+    fs.set_defaults(fn=cmd_fleet_status)
     fp = sub.add_parser("fleet-preflight", help="check a central fleet config before bring-up")
     fp.add_argument("config")
     fp.add_argument("--live", action="store_true", help="also probe each store's /healthz once")

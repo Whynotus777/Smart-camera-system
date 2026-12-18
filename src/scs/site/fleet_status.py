@@ -1,0 +1,77 @@
+"""Local fleet status from disk: reads the monitor's persisted snapshot and alert state, never the network,
+so an operator on the central box can inspect per-store health, active alerts and freshness in one command."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from scs.site.fleet_preflight import DEPLOYED_DIR, _read, persisted
+
+SCHEMA = "scs.fleet_status/1"
+
+
+def fleet_status(config: str | Path) -> dict[str, Any]:
+    """Per-store rows from the snapshot plus persisted alerts and freshness; error is set if unreadable."""
+    try:
+        raw = yaml.safe_load(Path(config).read_text())
+    except (OSError, yaml.YAMLError) as e:
+        raw = None
+        err = f"cannot read config ({type(e).__name__})"
+    if not isinstance(raw, dict):
+        return {"schema": SCHEMA, "error": err if raw is None else "config is not a mapping"}
+    p = persisted(raw)
+    snap, _ = _read(Path(raw.get("summary_path") or DEPLOYED_DIR / "summary.json"))
+    rows = snap.get("stores", []) if isinstance(snap, dict) else []
+    stores = [
+        {"store_id": r.get("store_id"), "state": r.get("state"), "open": r.get("open")}
+        for r in rows
+        if isinstance(r, dict)
+    ]
+    return {
+        "schema": SCHEMA,
+        "error": None,
+        "at": snap.get("at") if isinstance(snap, dict) else None,
+        "stores": stores,
+        "unreachable": [s["store_id"] for s in stores if s["state"] == "unreachable"],
+        "alerts": p["alerts"],
+        "alerts_source": p["alerts_source"],
+        "snapshot_age_s": p["snapshot_age_s"],
+        "snapshot_stale": p["snapshot_stale"],
+    }
+
+
+def render(rep: dict[str, Any]) -> str:
+    """Human summary: freshness line, one line per store, then active alerts."""
+    if rep["error"]:
+        return f"fleet-status: {rep['error']}"
+    if rep["alerts_source"] == "none":
+        head = "snapshot: none persisted"
+    else:
+        age = rep["snapshot_age_s"]
+        fresh = "stale" if rep["snapshot_stale"] else "fresh"
+        head = f"snapshot: from {rep['alerts_source']}, age {age:.0f}s, {fresh}"
+    lines = [head]
+    for s in rep["stores"]:
+        opened = "-" if s["open"] is None else str(s["open"])
+        lines.append(f"  {str(s['store_id']):16s} {str(s['state']):12s} open {opened}")
+    if not rep["stores"]:
+        lines.append("  (no store rows: the monitor has not written a snapshot)")
+    lines.append(f"active alerts: {len(rep['alerts'])}")
+    lines += [f"  ! {a.get('store_id')}: {a.get('key')}" for a in rep["alerts"]]
+    return "\n".join(lines)
+
+
+def exit_code(rep: dict[str, Any]) -> int:
+    """2 if the config is unreadable; 1 if nothing persisted, snapshot stale, or alerts active."""
+    if rep["error"]:
+        return 2
+    bad = rep["alerts_source"] == "none" or rep["snapshot_stale"] or bool(rep["alerts"])
+    return 1 if bad else 0
+
+
+def as_json(rep: dict[str, Any]) -> str:
+    return json.dumps(rep, indent=1)
