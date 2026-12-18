@@ -68,6 +68,15 @@ echo "install dry run: persisted state shown fresh, then stale after 20 min, bef
 grep -Eq '^==> WARNING: 1 active fleet alert\(s\) persisted \(from state, age [0-9]+s, stale\); continuing install$' "$W/persist_stale.log" || die "dry run warning did not name the stale persisted state"
 echo "install dry run: warning names source and fresh/stale status"
 
+echo "==> install.sh --dry-run with STRICT_ALERTS=1"
+STRICT_ALERTS=1 deploy/fleet/install.sh --dry-run --config "$W/persist/fleet.yaml" > "$W/strict.log" 2>&1 && die "STRICT_ALERTS=1 dry run passed with a persisted alert"
+grep -q 'STRICT_ALERTS=1: persisted active fleet alerts' "$W/strict.log" || die "STRICT_ALERTS=1 did not explain the abort"
+grep -q 'enable --now' "$W/strict.log" && die "STRICT_ALERTS=1 planned enable --now despite a persisted alert"
+echo '{}' > "$W/persist/state.json"
+STRICT_ALERTS=1 deploy/fleet/install.sh --dry-run --config "$W/persist/fleet.yaml" > "$W/strict_clean.log" 2>&1 || die "STRICT_ALERTS=1 dry run failed on clean state"
+grep -q 'enable --now scs-fleet-monitor.service scs-fleet-dashboard.service' "$W/strict_clean.log" || die "STRICT_ALERTS=1 clean dry run did not plan both units"
+echo "install dry run: STRICT_ALERTS=1 exits 1 before enable --now on persisted mock-down unreachable, exit 0 when clean"
+
 echo "==> mock store on 127.0.0.1:$MOCK_PORT"
 cat > "$W/mock.py" <<'EOF'
 import json, sys

@@ -30,8 +30,14 @@ run() { if [[ $DRY == 1 ]]; then printf '+ %s\n' "$*"; else "$@"; fi; }
 if [[ $DRY == 0 && $EUID -ne 0 ]]; then die "run as root (sudo), or use --dry-run"; fi
 
 echo "==> checking $CONFIG"
-if ! PRE=$(cd "$REPO" && "$PYTHON" -m scs.site fleet-preflight "$CONFIG" 2>&1); then
+STRICT=${STRICT_ALERTS:-0}  # 1: persisted active alerts abort the install before enable --now
+[[ $STRICT == 0 || $STRICT == 1 ]] || die "STRICT_ALERTS must be 0 or 1"
+FLAGS=(); [[ $STRICT == 1 ]] && FLAGS=(--fail-on-alerts)
+if ! PRE=$(cd "$REPO" && "$PYTHON" -m scs.site fleet-preflight "$CONFIG" "${FLAGS[@]}" 2>&1); then
   printf '%s\n' "$PRE"
+  if [[ $STRICT == 1 ]] && (cd "$REPO" && "$PYTHON" -m scs.site fleet-preflight "$CONFIG" >/dev/null 2>&1); then
+    die "STRICT_ALERTS=1: persisted active fleet alerts in $CONFIG; not enabling units"
+  fi
   die "fleet-preflight failed for $CONFIG"
 fi
 printf '%s\n' "$PRE"
