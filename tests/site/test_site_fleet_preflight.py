@@ -140,7 +140,7 @@ def test_the_compose_stack_shares_the_snapshot_and_mounts_it_read_only_for_the_d
 
 
 def test_the_templates_carry_no_store_urls_or_secrets():
-    for f in DEPLOY.iterdir():
+    for f in [*DEPLOY.glob("*.service"), *DEPLOY.glob("*.yml"), DEPLOY / "install.sh"]:  # templates only
         text = f.read_text().lower()
         assert "http://" not in text and "https://" not in text and "tailnet" not in text
         assert "webhook" not in text and "password" not in text and "token" not in text

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# CI check of the central-box fleet stack: deploy/fleet/install.sh --dry-run, then docker-compose.fleet.yml built on
+# a slim Python base and run against a mock /healthz store, asserting /api/fleet serves the monitor's snapshot.
+set -euo pipefail
+
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$REPO"
+W=$(mktemp -d)
+MOCK_PORT=18780
+CFG=configs/fleet.yaml  # mounted read-only into the stack; removed on exit
+SCS_BASE=python:3.11-slim-bookworm SCS_TAG=fleet-ci
+if docker info >/dev/null 2>&1; then DOCKER=(docker); else DOCKER=(sudo -n env SCS_BASE="$SCS_BASE" SCS_ENGINE_DEPS= SCS_TAG="$SCS_TAG" docker); fi
+COMPOSE=("${DOCKER[@]}" compose -f deploy/fleet/docker-compose.fleet.yml -f deploy/fleet/compose.ci.yml)
+MOCK=""
+cleanup() {
+  "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
+  [[ -n $MOCK ]] && kill "$MOCK" 2>/dev/null || true
+  rm -f "$CFG"; rm -rf "$W"
+}
+trap cleanup EXIT
+die() { printf 'FAIL: %s\n' "$*" >&2; "${COMPOSE[@]}" logs 2>&1 | tail -40 >&2; exit 1; }
+
+echo "==> install.sh --dry-run"
+cat > "$W/fleet.yaml" <<EOF
+stores:
+  - store_id: mock-store
+    url: http://127.0.0.1:$MOCK_PORT
+EOF
+deploy/fleet/install.sh --dry-run --config "$W/fleet.yaml" | tee "$W/dry.log"
+grep -q 'enable --now scs-fleet-monitor.service scs-fleet-dashboard.service' "$W/dry.log" || die "dry run did not plan both units"
+
+echo "==> mock store on 127.0.0.1:$MOCK_PORT"
+cat > "$W/mock.py" <<'EOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+HEALTH = {"healthy": True, "down": [], "privacy_ok": True,
+          "queue": {"open": 7, "cap_share": 0.25, "oldest_open_age_s": 3600.0, "cap": "ok", "backlog": "ok"}}
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps(HEALTH if self.path == "/healthz" else {"disk": {"used_pct": 1}, "alerts": []}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+EOF
+python3 "$W/mock.py" "$MOCK_PORT" & MOCK=$!
+sleep 1
+curl -sf "http://127.0.0.1:$MOCK_PORT/healthz" >/dev/null || die "mock store did not start"
+
+[[ -e $CFG ]] && die "$CFG already exists; not overwriting it"
+cat > "$CFG" <<EOF
+stores:
+  - store_id: mock-store
+    url: http://127.0.0.1:$MOCK_PORT
+poll_s: 2
+state_path: /var/lib/scs-fleet/state.json
+alert_log: /var/lib/scs-fleet/alerts.jsonl
+EOF
+
+echo "==> build and start the fleet stack"
+"${COMPOSE[@]}" up -d --build
+
+echo "==> waiting for /api/fleet"
+for _ in $(seq 60); do
+  curl -sf http://127.0.0.1:8090/api/fleet > "$W/api.json" && break
+  sleep 2
+done
+[[ -s $W/api.json ]] || die "/api/fleet never answered"
+cat "$W/api.json"; echo
+python3 - "$W/api.json" <<'EOF' || die "/api/fleet did not serve the expected snapshot"
+import json, sys
+s = json.load(open(sys.argv[1]))
+row = s["stores"][0]
+assert s["schema"] == "scs.fleet_summary/1", s
+assert s["stale"] is False, s
+assert (row["store_id"], row["open"], row["privacy_ok"], row["state"]) == ("mock-store", 7, True, "ok"), row
+assert s["total_open"] == 7, s
+EOF
+curl -sf http://127.0.0.1:8090/fleet | grep -q 'fleet backlog:' || die "/fleet did not render the backlog banner"
+echo "==> fleet stack CI passed"

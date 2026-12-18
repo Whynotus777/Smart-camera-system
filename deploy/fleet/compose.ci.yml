@@ -1,0 +1,4 @@
+# CI override: the monitor shares the host network so it can poll a mock store on 127.0.0.1, like stores on a VPN.
+services:
+  fleet-monitor:
+    network_mode: host
