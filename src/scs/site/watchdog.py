@@ -144,3 +144,17 @@ def table(rep: dict[str, Any]) -> str:
             f"{s['site_id'][:16]:16s} {s['result']:8s} {s['queue']['open']:5d} {pct:5.0f} {age:>9s}  {text}"
         )
     return "\n".join(lines)
+
+
+def healthz(cfg: StoreConfig, now: float | None = None) -> dict[str, Any]:
+    """Anonymous queue and privacy fields for /healthz; a read fault reports unknown, never raises."""
+    try:
+        info, found = queue_backlog(cfg, time.time() if now is None else now)
+        levels = {f["key"]: f["level"] for f in found}
+        return {
+            "queue": {k: info[k] for k in ("open", "cap_share", "oldest_open_age_s")}
+            | {"cap": levels.get("queue_cap", "ok"), "backlog": levels.get("queue_open", "ok")},
+            "privacy_ok": preflight.privacy(cfg)["result"] == "pass",
+        }
+    except Exception:  # noqa: BLE001 (status must answer even if the queue cannot be read)
+        return {"queue": None, "privacy_ok": None}

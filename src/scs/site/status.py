@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from scs.site import camconfig, metrics
+from scs.site import camconfig, metrics, watchdog
 from scs.site import clock as clocks
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
@@ -256,7 +256,10 @@ def make_handler(
             if path == "/healthz":
                 code = 200 if s["healthy"] else 503
                 down = [c["camera_id"] for c in s["cameras"] if not c["ok"]]
-                body = json.dumps({"healthy": s["healthy"], "down": down, "clock": s["clock"]["issues"]})
+                body = json.dumps(
+                    {"healthy": s["healthy"], "down": down, "clock": s["clock"]["issues"]}
+                    | watchdog.healthz(cfg)
+                )
             elif path == "/metrics":
                 ctype, body = metrics.CONTENT_TYPE, metrics.render(s)
             elif path == "/":

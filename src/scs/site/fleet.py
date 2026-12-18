@@ -68,6 +68,13 @@ def problems(cfg: FleetConfig, store: FleetStore, fetch: Fetch) -> dict[str, str
     out |= {f"camera:{cam}": f"{cam} down" for cam in health.get("down", [])}
     if (used := status.get("disk", {}).get("used_pct", 0)) > cfg.disk_max_pct:
         out["disk"] = f"disk {used}% used (limit {cfg.disk_max_pct:g}%)"
+    if (q := health.get("queue")) is not None:  # absent on stores older than the queue fields
+        if q.get("cap") in ("warn", "critical"):
+            out["queue-cap"] = f"labelling queue {q['cap']}: fullest camera {q['cap_share']:.0%} of the cap"
+        if q.get("backlog") == "warn":
+            out["queue-backlog"] = f"{q['open']} labelling candidates wait for a label"
+    if health.get("privacy_ok") is False:
+        out["privacy"] = "privacy invariant broken: blur before upload is not enforced"
     paged = ("upload", "evicted", "standby")  # alerts that lose no footage but need a person
     out.update({a["key"]: a["text"] for a in status.get("alerts", []) if a["key"] in paged})
     return out

@@ -36,6 +36,7 @@ def unplug(cfg: StoreConfig, cam: str) -> None:
 
 def test_a_failing_upload_pages_after_down_after_s(cfg: StoreConfig, tmp_path: Path):
     cfg = cfg.model_copy(update={"upload": cfg.upload.model_copy(update={"backend": "local", "target": "/"})})
+    cfg = cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={"blur_faces_on_export": True})})
     stop = threading.Event()
     srv = serve(cfg, stop, port=0)
     try:
@@ -51,6 +52,7 @@ def test_a_failing_upload_pages_after_down_after_s(cfg: StoreConfig, tmp_path: P
 
 
 def test_unplugged_camera_alerts_after_a_minute_then_resolves(cfg: StoreConfig, tmp_path: Path):
+    cfg = cfg.model_copy(update={"privacy": cfg.privacy.model_copy(update={"blur_faces_on_export": True})})
     stop = threading.Event()
     srv = serve(cfg, stop, port=0)
     fc = fleet(tmp_path, f"http://127.0.0.1:{srv.server_port}")
