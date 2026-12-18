@@ -37,7 +37,8 @@ fi
 printf '%s\n' "$PRE"
 ACTIVE=$(printf '%s\n' "$PRE" | grep -c 'still active' || true)
 if [[ $ACTIVE -gt 0 ]]; then  # informational: persisted alerts never block the install
-  echo "==> WARNING: $ACTIVE active fleet alert(s) persisted from the last monitor run; continuing install"
+  ORIGIN=$(printf '%s\n' "$PRE" | sed -n 's/^  alerts .* active (\(.*\)):\{0,1\}$/\1/p' | head -1)
+  echo "==> WARNING: $ACTIVE active fleet alert(s) persisted (${ORIGIN:-source unknown}); continuing install"
 fi
 
 id scs &>/dev/null || run useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin scs

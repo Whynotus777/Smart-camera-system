@@ -52,6 +52,7 @@ assert alert in out and warn in out and enable in out, out
 assert out.index(alert) < out.index(enable) and out.index(warn) < out.index(enable), out
 EOF
 echo "install dry run: persisted mock-down unreachable alert shown before enable --now, exit 0"
+grep -Eq '^==> WARNING: 1 active fleet alert\(s\) persisted \(from state, age [0-9]+s, fresh\); continuing install$' "$W/persist.log" || die "dry run warning did not name the fresh persisted state"
 grep -q 'alerts               0 active (from none' "$W/dry.log" || die "dry run did not report alerts from none"
 grep -q '(from state, age [0-9]*s, fresh)' "$W/persist.log" || die "dry run did not report the persisted state as fresh"
 touch -d '20 minutes ago' "$W/persist/state.json"
@@ -64,6 +65,8 @@ assert m and int(m.group(1)) >= 1199, out
 assert "! mock-down: unreachable still active" in out and out.index(m.group(0)) < out.index("enable --now"), out
 EOF
 echo "install dry run: persisted state shown fresh, then stale after 20 min, before enable --now, exit 0"
+grep -Eq '^==> WARNING: 1 active fleet alert\(s\) persisted \(from state, age [0-9]+s, stale\); continuing install$' "$W/persist_stale.log" || die "dry run warning did not name the stale persisted state"
+echo "install dry run: warning names source and fresh/stale status"
 
 echo "==> mock store on 127.0.0.1:$MOCK_PORT"
 cat > "$W/mock.py" <<'EOF'
@@ -141,6 +144,11 @@ wait_health() {  # wait_health STATUS: up to 60 s for the dashboard container to
 }
 
 health_code() { curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthz; }
+
+preflight_rc() {  # preflight_rc ARGS...: exit code of fleet-preflight inside the dashboard container
+  "${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-preflight /opt/scs/configs/fleet.yaml "$@" >/dev/null 2>&1
+  echo $?
+}
 active_alerts() { curl -s http://127.0.0.1:8090/healthz | python3 -c 'import json,sys; print(json.load(sys.stdin).get("active_alerts"))'; }
 [[ $(health_code) == 200 ]] || die "/healthz was not 200 while the snapshot is fresh"
 wait_health healthy
@@ -215,6 +223,9 @@ assert [(a["store_id"], a["key"]) for a in r["alerts"]] == [("mock-down", "unrea
 assert "1 active (from " in text and "! mock-down: unreachable still active" in text, text
 EOF
 echo "store down: fleet-preflight passed and lists mock-down unreachable as still active"
+[[ $(preflight_rc --fail-on-alerts) == 1 && $(preflight_rc --fail-on-alerts --json) == 1 ]] || die "store down: --fail-on-alerts did not exit 1"
+[[ $(preflight_rc) == 0 ]] || die "store down: default fleet-preflight did not exit 0 with an active alert"
+echo "store down: fleet-preflight --fail-on-alerts exit 1 (human and --json), default exit 0"
 
 echo "==> store back: restart the second store"
 python3 "$W/mock.py" "$DOWN_PORT" & DOWN=$!
@@ -228,6 +239,8 @@ echo "/healthz active_alerts: 0 fresh -> 1 store down -> 0 store back"
 "${COMPOSE[@]}" exec -T fleet-dashboard python -m scs.site fleet-preflight /opt/scs/configs/fleet.yaml --json > "$W/pre.json" || die "store back: fleet-preflight failed"
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(not (r["passed"] and r["alerts"] == []))' "$W/pre.json" || die "store back: fleet-preflight alerts not []"
 echo "store back: fleet-preflight passed, alerts []"
+[[ $(preflight_rc --fail-on-alerts) == 0 && $(preflight_rc --fail-on-alerts --json) == 0 ]] || die "store back: --fail-on-alerts did not exit 0"
+echo "store back: fleet-preflight --fail-on-alerts exit 0"
 
 echo "==> stale snapshot: stop the monitor and wait past the 4 s threshold"
 "${COMPOSE[@]}" stop -t 5 fleet-monitor
