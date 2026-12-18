@@ -314,7 +314,8 @@ def cmd_fleet_preflight(a: argparse.Namespace) -> int:
     rep = fleet_preflight(a.config, a.live)
     if a.out:
         Path(a.out).write_text(json.dumps(rep, indent=1))
-    ok = rep["passed"] and not (a.fail_on_alerts and rep["alerts"])
+    flagged = bool(rep["alerts"] or rep["privacy_breach"])  # a persisted privacy breach counts like an alert
+    ok = rep["passed"] and not (a.fail_on_alerts and flagged)
     if a.json:
         print(json.dumps(rep, indent=1))
         return 0 if ok else 1
@@ -329,6 +330,8 @@ def cmd_fleet_preflight(a: argparse.Namespace) -> int:
     print(f"  {'alerts':20s} {len(alerts)} active{origin}" + (":" if alerts else ""))
     for al in alerts:
         print(f"    ! {al.get('store_id')}: {al.get('key')} still active")
+    if rep["privacy_breach"]:
+        print(f"  {'privacy':20s} breach: " + ", ".join(map(str, rep["privacy_breach"])))
     return 0 if ok else 1
 
 

@@ -84,6 +84,13 @@ def persisted(raw: dict[str, Any], now: float | None = None) -> dict[str, Any]:
     return {"alerts": alerts, "alerts_source": source, "snapshot_age_s": age, "snapshot_stale": stale}
 
 
+def privacy_breach(raw: dict[str, Any]) -> list[Any]:
+    """Store ids whose privacy_ok is False in the persisted snapshot (empty if there is no snapshot)."""
+    snap, _ = _read(Path(raw.get("summary_path") or DEPLOYED_DIR / "summary.json"))
+    rows = snap.get("stores") if isinstance(snap, dict) else None
+    return [r.get("store_id") for r in rows or [] if isinstance(r, dict) and r.get("privacy_ok") is False]
+
+
 def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
     """Validate the fleet config; errors fail, unreachable stores in the live probe only warn."""
     try:
@@ -92,7 +99,8 @@ def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
     except (OSError, yaml.YAMLError) as e:
         raw, err = None, f"cannot read config ({type(e).__name__})"
     if not isinstance(raw, dict):
-        return {"schema": SCHEMA, "checks": [check("config", [err], "")], "passed": False} | persisted({})
+        err_rep = {"schema": SCHEMA, "checks": [check("config", [err], "")], "passed": False}
+        return err_rep | persisted({}) | {"privacy_breach": []}
     stores: list[Any] = raw["stores"] if isinstance(raw.get("stores"), list) else []
     ids = [s.get("store_id") if isinstance(s, dict) else None for s in stores]
     bad_ids = [] if stores else ["no stores"]
@@ -150,4 +158,4 @@ def fleet_preflight(path: str | Path, live: bool = False) -> dict[str, Any]:
         "schema": SCHEMA,
         "checks": checks,
         "passed": all(c["result"] != "fail" for c in checks),
-    } | persisted(raw)  # informational: active alerts and staleness never fail preflight
+    } | persisted(raw) | {"privacy_breach": privacy_breach(raw)}  # alerts/breaches fail only --fail-on-alerts

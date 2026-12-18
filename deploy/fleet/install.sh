@@ -36,7 +36,7 @@ FLAGS=(); [[ $STRICT == 1 ]] && FLAGS=(--fail-on-alerts)
 if ! PRE=$(cd "$REPO" && "$PYTHON" -m scs.site fleet-preflight "$CONFIG" "${FLAGS[@]}" 2>&1); then
   printf '%s\n' "$PRE"
   if [[ $STRICT == 1 ]] && (cd "$REPO" && "$PYTHON" -m scs.site fleet-preflight "$CONFIG" >/dev/null 2>&1); then
-    die "STRICT_ALERTS=1: persisted active fleet alerts in $CONFIG; not enabling units"
+    die "STRICT_ALERTS=1: persisted active fleet alerts or privacy breach in $CONFIG; not enabling units"
   fi
   die "fleet-preflight failed for $CONFIG"
 fi
@@ -45,6 +45,10 @@ ACTIVE=$(printf '%s\n' "$PRE" | grep -c 'still active' || true)
 if [[ $ACTIVE -gt 0 ]]; then  # informational: persisted alerts never block the install
   ORIGIN=$(printf '%s\n' "$PRE" | sed -n 's/^  alerts .* active (\(.*\)):\{0,1\}$/\1/p' | head -1)
   echo "==> WARNING: $ACTIVE active fleet alert(s) persisted (${ORIGIN:-source unknown}); continuing install"
+fi
+BREACH=$(printf '%s\n' "$PRE" | sed -n 's/^  privacy  *breach: //p' | head -1)
+if [[ -n $BREACH ]]; then  # informational unless STRICT_ALERTS=1, which aborted above
+  echo "==> WARNING: privacy breach persisted for store(s) $BREACH; continuing install"
 fi
 
 id scs &>/dev/null || run useradd --system --home "$STATE_DIR" --shell /usr/sbin/nologin scs
