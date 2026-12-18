@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any
 
 SCHEMA = "scs.fleet_summary/1"
@@ -64,3 +66,23 @@ def table(summary: dict[str, Any]) -> str:
         f"privacy breach {summary['stores_privacy_breach']}, not reporting {summary['stores_not_reporting']}"
     )
     return "\n".join(lines)
+
+
+def scrape(stores: Any, fetch: Callable[[str], tuple[int, dict]], now: float | None = None) -> dict[str, Any]:
+    """One /healthz request per store, summarised; an unreachable store is a row, not an error."""
+    rows = []
+    for store in stores:
+        try:
+            health = fetch(store.url + "/healthz")[1]
+        except (OSError, ValueError):
+            health = None
+        rows.append(row(store.store_id, health))
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if now is None else now))
+    return summarize(rows, stamp)
+
+
+def critical(summary: dict[str, Any]) -> bool:
+    """True if any store has a critical queue, a privacy breach, or cannot be reached."""
+    return any(
+        r["state"] in ("critical", "unreachable") or r["privacy_ok"] is False for r in summary["stores"]
+    )

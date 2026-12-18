@@ -57,12 +57,19 @@ def http_json(url: str, timeout_s: float = 5.0) -> tuple[int, dict]:
         return e.code, json.load(e)
 
 
-def problems(cfg: FleetConfig, store: FleetStore, fetch: Fetch) -> dict[str, str]:
-    """What is wrong with one store right now: key -> description."""
+def problems(
+    cfg: FleetConfig, store: FleetStore, fetch: Fetch, scraped: list | None = None
+) -> dict[str, str]:
+    """What is wrong with one store right now: key -> description. scraped, if given, receives the /healthz
+    body (None when unreachable), so a caller can reuse the one response."""
     try:
         _, health = fetch(store.url + "/healthz")
+        if scraped is not None:
+            scraped.append(health)
         _, status = fetch(store.url + "/api/status")
     except (OSError, ValueError) as e:
+        if scraped is not None:
+            scraped.append(None)
         return {"unreachable": primary_down(store, fetch, e)}
     out: dict[str, str] = {}
     if store.standby_url and standby_state(store, fetch) is None:  # no spare: the next failure loses footage
@@ -121,8 +128,11 @@ class Monitor:
         sent = []
         rows = []
         for store in self.cfg.stores:
-            rows.append(fleet_summary.row(store.store_id, self._health(store)))
-            current = {f"{store.store_id}|{k}": v for k, v in problems(self.cfg, store, self.fetch).items()}
+            scraped: list = []
+            current = {
+                f"{store.store_id}|{k}": v for k, v in problems(self.cfg, store, self.fetch, scraped).items()
+            }
+            rows.append(fleet_summary.row(store.store_id, scraped[0] if scraped else None))
             for key, what in current.items():
                 self.since.setdefault(key, now)
                 if key not in self.alerted and self._due(key, now):
@@ -144,13 +154,6 @@ class Monitor:
         print(fleet_summary.table(self.summary), flush=True)
         self._save()
         return sent
-
-    def _health(self, store: FleetStore) -> dict | None:
-        """The store's /healthz body, or None if it cannot be read."""
-        try:
-            return self.fetch(store.url + "/healthz")[1]
-        except (OSError, ValueError):
-            return None
 
     def _save(self) -> None:
         p = self.cfg.state_path

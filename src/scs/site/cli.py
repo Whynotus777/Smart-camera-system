@@ -265,6 +265,19 @@ def cmd_watchdog(a: argparse.Namespace) -> int:
     return 1 if rep["critical"] else 0
 
 
+def cmd_fleet_summary(a: argparse.Namespace) -> int:
+    import json
+
+    from scs.site import fleet_summary
+    from scs.site.fleet import FleetConfig, http_json
+
+    rep = fleet_summary.scrape(FleetConfig.load(a.config).stores, http_json)
+    if a.out:
+        Path(a.out).write_text(json.dumps(rep, indent=1))
+    print(fleet_summary.table(rep))
+    return 1 if fleet_summary.critical(rep) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scs.site", description="Store deployment kit")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -333,6 +346,12 @@ def main(argv: list[str] | None = None) -> int:
     wd.add_argument("config", nargs="+")
     wd.add_argument("--out", help="write the versioned JSON report here")
     wd.set_defaults(fn=cmd_watchdog)
+    fs = sub.add_parser(
+        "fleet-summary", help="scrape every store once and print the queue and privacy summary"
+    )
+    fs.add_argument("config")
+    fs.add_argument("--out", help="write the scs.fleet_summary/1 JSON here")
+    fs.set_defaults(fn=cmd_fleet_summary)
     a = ap.parse_args(argv)
     return int(a.fn(a))
 
