@@ -128,6 +128,7 @@ def collect(
         "ts": now,
         "healthy": all(c["ok"] for c in cams) and not clock_issues,
         "alerts": alerts,
+        **watchdog.healthz(cfg, now),
         "upload": up,
         "video": video,
         "detector": detector,
@@ -206,6 +207,28 @@ def _config_cell(conf: dict[str, Any] | None) -> str:
     return html.escape(", ".join(f"{k} {a}->{b}" for k, (a, b) in conf["drift"].items()) or "ok")
 
 
+def _queue_line(s: dict[str, Any]) -> str:
+    """The dashboard line for the labelling queue and privacy, from the same fields /healthz reports."""
+    q, priv = s.get("queue"), s.get("privacy_ok")
+    privacy = (
+        "privacy: ok"
+        if priv
+        else "PRIVACY: blur before upload not enforced"
+        if priv is False
+        else "privacy: unknown"
+    )
+    if not q:
+        return f"<p>Labelling queue: unavailable. {privacy}</p>"
+    age = q.get("oldest_open_age_s")
+    oldest = "none" if age is None else f"{age / 86400:.1f} days" if age >= 86400 else f"{age / 3600:.1f} h"
+    bad = q.get("cap") in ("warn", "critical") or q.get("backlog") == "warn" or priv is False
+    return (
+        f"<p class={'bad' if bad else 'ok'}>Labelling queue: {q.get('open', 0)} open, fullest camera "
+        f"{q.get('cap_share', 0):.0%} of the cap ({html.escape(str(q.get('cap', 'ok')))}), "
+        f"backlog {html.escape(str(q.get('backlog', 'ok')))}, oldest open {oldest}. {privacy}</p>"
+    )
+
+
 def render(s: dict[str, Any]) -> str:
     esc = html.escape
     rows = "".join(
@@ -231,7 +254,8 @@ def render(s: dict[str, Any]) -> str:
         f"{d['evict_above_pct']}%). Live snapshot age: {s['live_snapshot_age_s']} s. "
         f"Clips: {_counts(s['clips'])}. NTP offset: {s['clock']['ntp_offset_s']} s "
         f"(synced: {s['clock']['ntp_synced']}). {esc('; '.join(s['clock']['issues']))}</p>"
-        f"<p class={'bad' if s['alerts'] else 'ok'}>Alerts: "
+        + _queue_line(s)
+        + f"<p class={'bad' if s['alerts'] else 'ok'}>Alerts: "
         f"{esc('; '.join(a['text'] for a in s['alerts']) or 'none')}</p>"
         "<table><tr><th>camera</th><th>role</th><th>state</th><th>rec age s</th><th>decode fps</th>"
         "<th>reconnects</th><th>clock drift s</th><th>camera config</th><th>events (1 h)</th>"
