@@ -53,7 +53,7 @@ def test_store_ids_and_alert_text_are_html_escaped_and_links_url_encoded(view, t
     snap.write_text(json.dumps(body))
     base, _ = view({weird: health()}, snap=snap)
     fleet = get(base + "/fleet")[1]
-    assert f'<a href="{href(weird)}">' in fleet and "<b>\"x\"" not in fleet
+    assert f'<a href="{href(weird)}">' in fleet and '<b>"x"' not in fleet
     code, page = get(base + href(weird))
     assert code == 200 and "&lt;b&gt;&quot;x&quot;&amp;/y" in page and '<b>"x"' not in page
     assert "&lt;script&gt;x&lt;/script&gt;" in page and "<script>" not in page
@@ -80,3 +80,35 @@ def test_stale_snapshot_returns_200_with_stale_banner(view, tmp_path):
     snap.write_text(json.dumps(json.loads(snap.read_text()) | {"at": "2020-01-01T00:00:00Z"}))
     code, page = get(view({"a": health()}, snap=snap)[0] + "/fleet/stores/a")
     assert code == 200 and "STALE" in page
+
+
+def _with_alerts(snap, alerts):
+    snap.write_text(json.dumps(json.loads(snap.read_text()) | {"alerts": alerts}))
+    return snap
+
+
+def test_drilldown_links_to_its_alerts_triage_with_a_count_badge_only_when_alerts_are_active(view, tmp_path):
+    rows = [FS.row("a", health()), FS.row("b", health())]
+    snap = _with_alerts(write_rows(tmp_path, rows), [{"store_id": "a", "key": "disk", "since": 1.0}])
+    base, _ = view({"a": health(), "b": health()}, snap=snap)
+    code, page = get(base + "/fleet/stores/a")
+    assert code == 200 and '<a href="/fleet/alerts?store=a">alerts triage (1 active)</a>' in page
+    code, page = get(base + "/fleet/stores/b")
+    assert code == 200 and '<a href="/fleet/alerts?store=b">alerts triage</a>' in page
+    assert "active)</a>" not in page
+    code, triage = get(base + "/fleet/alerts?store=a")
+    assert code == 200 and "<h1>Fleet alerts: a</h1>" in triage and "<td>disk</td>" in triage
+
+
+def test_alerts_triage_link_url_encodes_the_store_id(view, tmp_path):
+    weird = '<b>"x"&/y'
+    base, _ = view({weird: health()}, snap=write_rows(tmp_path, [FS.row(weird, health())]))
+    code, page = get(base + href(weird))
+    assert code == 200 and f'<a href="/fleet/alerts?store={quote(weird, safe="")}">alerts triage</a>' in page
+    assert get(base + "/fleet/alerts?store=" + quote(weird, safe=""))[1].count("&lt;b&gt;") >= 1
+
+
+def test_alerts_triage_link_is_present_when_the_snapshot_is_missing(view, tmp_path):
+    base, _ = view({"a": health()}, snap=tmp_path / "missing.json")
+    code, page = get(base + "/fleet/stores/a")
+    assert code == 503 and '<a href="/fleet/alerts?store=a">alerts triage</a>' in page

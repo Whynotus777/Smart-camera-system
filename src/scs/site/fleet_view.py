@@ -221,7 +221,12 @@ def store_page(d: dict[str, Any], code: int, link: str) -> str:
     )
     if code == 404:
         return head + f"<h1>Unknown store</h1><p>{e(str(d['error']))}</p>"
-    nav = f'<p><a href="/api/fleet/stores/{link}">JSON</a></p>'
+    n = len(d.get("alerts") or [])
+    badge = f" ({n} active)" if n else ""
+    nav = (
+        f'<p><a href="/api/fleet/stores/{link}">JSON</a> &middot; '
+        f'<a href="/fleet/alerts?store={link}">alerts triage{badge}</a></p>'
+    )
     if code == 503:
         return head + f"<h1>{e(str(d['store_id']))}</h1>{nav}<p>snapshot unavailable</p>"
     banner = ""
