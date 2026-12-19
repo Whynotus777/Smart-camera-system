@@ -11,7 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
@@ -60,7 +60,8 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         oldest = "-" if age is None else f"{age / 86400:.1f}d" if age >= 86400 else f"{age / 3600:.1f}h"
         priv = {True: "ok", False: "BREACH", None: "unknown"}[r["privacy_ok"]]
         cells = [
-            html.escape(str(r["store_id"])),
+            f'<a href="/fleet/stores/{quote(str(r["store_id"]), safe="")}">'
+            f"{html.escape(str(r['store_id']))}</a>",
             f'<b style="color:{colour}">{r["state"]}</b>',
             "-" if r["open"] is None else str(int(r["open"])),
             share,
@@ -145,6 +146,7 @@ def freshness(s: dict[str, Any]) -> str:
     return f"<p>snapshot age {s['snapshot_age_s']:.0f} s{warn}</p>"
 
 
+STORE_PAGE = "/fleet/stores/"
 STORE_API = "/api/fleet/stores/"
 STORE_SCHEMA = "scs.fleet_store/1"
 DOWN = ("unreachable", "older", "unknown")
@@ -179,6 +181,55 @@ def store_detail(
     return (200 if got is not None else 503), body
 
 
+def store_page(d: dict[str, Any], code: int, link: str) -> str:
+    """The per-store drilldown as HTML from its API body; every store id, alert and field is HTML-escaped."""
+    e = html.escape
+    head = (
+        '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
+        "<title>Store</title><style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}"
+        "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
+        '<p><a href="/fleet">back to fleet</a></p>'
+    )
+    if code == 404:
+        return head + f"<h1>Unknown store</h1><p>{e(str(d['error']))}</p>"
+    nav = f'<p><a href="/api/fleet/stores/{link}">JSON</a></p>'
+    if code == 503:
+        return head + f"<h1>{e(str(d['store_id']))}</h1>{nav}<p>snapshot unavailable</p>"
+    banner = ""
+    if d["privacy_ok"] is False:
+        banner = (
+            '<p style="background:#ffebe9;padding:4px 8px"><b>PRIVACY BREACH</b>: privacy_ok is false</p>'
+        )
+    fresh = f"snapshot age {d['snapshot_age_s']:.0f} s" if d["snapshot_age_s"] is not None else "live scrape"
+    if d["stale"]:
+        fresh += ' <b style="color:#cf222e">STALE: the monitor has not written recently</b>'
+    share, age = d["cap_share"], d["oldest_open_age_s"]
+    figures = [
+        ("state", str(d["state"])),
+        ("up", "yes" if d["up"] else "no"),
+        ("privacy", {True: "ok", False: "BREACH"}.get(d["privacy_ok"], "unknown")),
+        ("open", "-" if d["open"] is None else str(d["open"])),
+        ("fullest cap", "-" if share is None else f"{share * 100:.0f}%"),
+        (
+            "oldest open",
+            "-" if age is None else f"{age / 86400:.1f}d" if age >= 86400 else f"{age / 3600:.1f}h",
+        ),
+    ]
+    table = "".join(f"<tr><th>{k}</th><td>{e(v)}</td></tr>" for k, v in figures)
+    alerts = "".join(
+        f"<tr><td>{e(str(a.get('key')))}</td><td>{e(str(a.get('since')))}</td></tr>" for a in d["alerts"]
+    )
+    alerts = (
+        f"<table><tr><th>alert</th><th>since</th></tr>{alerts}</table>"
+        if alerts
+        else "<p>no active alerts</p>"
+    )
+    return (
+        head + f"<h1>{e(str(d['store_id']))}</h1>{nav}{banner}<p>{fresh}</p>"
+        f"<table>{table}</table><h2>active alerts: {len(d['alerts'])}</h2>{alerts}"
+    )
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -186,7 +237,12 @@ def make_handler(
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
             drill = path.startswith(STORE_API)
-            if path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics") and not drill:
+            html_drill = path.startswith(STORE_PAGE)
+            if (
+                path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics")
+                and not drill
+                and not html_drill
+            ):
                 self.send_error(404)
                 return
             got = (
@@ -211,6 +267,10 @@ def make_handler(
             elif drill:
                 code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
                 ctype, body = "application/json", json.dumps(d)
+            elif html_drill:
+                store = unquote(path[len(STORE_PAGE) :])
+                code, d = store_detail(got, snap is not None, cfg, store)
+                ctype, body = "text/html; charset=utf-8", store_page(d, code, quote(store, safe=""))
             else:
                 ctype, body = (
                     "text/html; charset=utf-8",

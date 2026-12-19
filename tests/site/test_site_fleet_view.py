@@ -75,7 +75,7 @@ def test_the_page_shows_healthy_stores_and_totals_on_fleet_and_root(view):
     for path in ("/fleet", "/"):
         code, ctype, html = get(base + path)
         assert code == 200 and ctype.startswith("text/html")
-        assert ">a</td>" in html and ">ok</b>" in html and "total open 4" in html
+        assert '<a href="/fleet/stores/a">a</a></td>' in html and ">ok</b>" in html and "total open 4" in html
         assert "background:#ffebe9" not in html and "background:#fff8c5" not in html
 
 

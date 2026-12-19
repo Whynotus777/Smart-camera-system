@@ -77,3 +77,8 @@ unknown store and `503` JSON when the snapshot is missing.
 `prometheus-alerts.yml` holds alerting rules on the `/metrics` gauges: missing or stale snapshot, store down,
 privacy breach (critical, immediate), queue at least 80% of cap, oldest open candidate over an hour, and active
 store alerts. Unit tests check that every metric a rule names is emitted by `/metrics`.
+
+`/fleet/stores/<store_id>` is the HTML drilldown for one store, linked from each store row on `/fleet`: state,
+`up`, privacy (with a red breach banner when `privacy_ok` is false), queue figures, active alerts and snapshot
+freshness, plus links back to `/fleet` and to the JSON drilldown. It answers `404` for an unknown store and
+`503` when the snapshot is missing, like the JSON endpoint.

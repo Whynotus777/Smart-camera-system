@@ -166,7 +166,8 @@ def test_the_monitor_snapshot_feeds_the_dashboard_without_extra_store_scrapes(tm
         assert code == 200 and rep["schema"] == "scs.fleet_summary/1" and rep["stale"] is False
         assert rep["stores"][0] | {} == written["stores"][0] and rep["total_open"] == 7
         code, page = get(base + "/fleet")
-        assert code == 200 and ">a</td>" in page and "fleet backlog: 7 open across all stores" in page
+        linked = '<a href="/fleet/stores/a">a</a></td>' in page
+        assert code == 200 and linked and "fleet backlog: 7 open across all stores" in page
         assert len(Store.hits) == before
     finally:
         codes = [stop(p) for p in reversed(procs)]
