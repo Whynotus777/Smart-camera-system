@@ -1,0 +1,22 @@
+# Central-box fleet dashboard: serves the monitor's snapshot on 127.0.0.1:8090 (/fleet, /api/fleet)
+# with read-only access to the snapshot directory, so viewing the fleet never scrapes a store.
+[Unit]
+Description=SCS central fleet dashboard
+After=scs-fleet-monitor.service
+
+[Service]
+Type=simple
+User=scs
+WorkingDirectory=/opt/scs
+Environment=TZ=UTC PYTHONUNBUFFERED=1
+ExecStart=/opt/scs/.venv/bin/python -m scs.site fleet-serve /etc/scs/fleet.yaml --snapshot /var/lib/scs-fleet/summary.json --host 127.0.0.1 --port 8090
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

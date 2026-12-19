@@ -155,9 +155,10 @@ class AppearanceTracker(ByteTracker):
     """Implements `scs.perception.base.Tracker`; needs `frame` (HxWx3 RGB) for appearance."""
 
     def __init__(
-        self, cfg: AppearanceTrackConfig | None = None, embedder: AppearanceEmbedder | None = None
+        self, cfg: AppearanceTrackConfig | None = None, embedder: AppearanceEmbedder | None = None,
+        id_start: int = 0,
     ) -> None:
-        super().__init__(cfg or AppearanceTrackConfig())
+        super().__init__(cfg or AppearanceTrackConfig(), id_start)
         self.acfg: AppearanceTrackConfig = self.cfg  # type: ignore[assignment]
         self.kf = KalmanFilterXYWH()
         self.embedder = embedder or HsvEmbedder()

@@ -2,7 +2,7 @@
 name = "scs"
 version = "0.1.0"
 description = "Smart Camera System — retail loss-prevention perception stack"
-requires-python = ">=3.11"
+requires-python = ">=3.10"  # 3.10: the Jetson image, whose torch wheel is cp310
 dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6",
@@ -12,11 +12,15 @@ dependencies = [
 
 [project.optional-dependencies]
 # GPU/perception deps are installed per task; see AGENTS.md "Environment".
-perception = ["opencv-python-headless>=4.9", "av>=12"]
-dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-PyYAML>=6"]
+perception = ["opencv-python-headless>=4.9,<5", "av>=12"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "types-PyYAML>=6", "opencv-python-headless>=4.9,<5"]
 # Shared GPU stack so every agent gets the same sm_120-capable torch (AGENTS.md "Environment").
 # uv resolves these from the CUDA 12.8 wheel index below: uv pip install -e ".[dev,torch]"
 torch = ["torch>=2.7", "torchvision>=0.22"]
+person = ["onnxruntime>=1.18"]  # runs the D-FINE person detector behind the clip face blur
+upload = ["boto3>=1.34"]  # S3-compatible backend of scs.site.upload
+merl = ["scipy>=1.11"]  # eval.shelf_reach reads the MERL Shopping Dataset .mat labels
+engine = ["transformers", "onnx", "onnxruntime", "nvidia-ml-py"]  # export the detector to ONNX, run it on onnxruntime, read GPU memory
 
 [[tool.uv.index]]
 name = "pytorch-cu128"
@@ -33,6 +37,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/scs"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/scs/site/assets" = "scs/site/assets"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -58,6 +65,16 @@ plugins = ["pydantic.mypy"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
+# the ONNX Runtime detector backend is installed only on GPU boxes (hwdetect.py)
+module = ["onnx", "onnxruntime"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # torch is a per-task GPU dependency (AGENTS.md "Environment"); base.py only needs it for typing.
 module = ["torch", "torch.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# boto3 is the optional upload extra, imported only when a store uploads to S3 (scs.site.upload).
+module = ["boto3"]
 ignore_missing_imports = true

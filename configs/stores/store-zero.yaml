@@ -1,0 +1,301 @@
+# Store Zero: first 7-Eleven pilot (Maryland). 12 PoE cameras, one RTX 4090/4070 box.
+# Polygons are PLACEHOLDERS drawn for a typical 8-aisle layout: redraw each camera's zones on site
+# from a still frame (python -m scs.site preview ...) before go-live. No secrets in this file: each
+# camera names the env var that holds its RTSP URL; values live in /etc/scs/store-zero.env (0600).
+site_id: store-zero
+timezone: America/New_York
+data_root: /srv/scs
+gpu: rtx4090
+cameras:
+- camera_id: cam01
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM01_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.101
+  zones:
+  - id: a1_left
+    type: shelf
+    aisle: '1'
+    planogram: A1-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a1_right
+    type: shelf
+    aisle: '1'
+    planogram: A1-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a1_floor
+    type: aisle
+    aisle: '1'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam02
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM02_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.102
+  zones:
+  - id: a2_left
+    type: shelf
+    aisle: '2'
+    planogram: A2-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a2_right
+    type: shelf
+    aisle: '2'
+    planogram: A2-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a2_floor
+    type: aisle
+    aisle: '2'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam03
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM03_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.103
+  zones:
+  - id: a3_left
+    type: shelf
+    aisle: '3'
+    planogram: A3-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a3_right
+    type: shelf
+    aisle: '3'
+    planogram: A3-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a3_floor
+    type: aisle
+    aisle: '3'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam04
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM04_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.104
+  zones:
+  - id: a4_left
+    type: shelf
+    aisle: '4'
+    planogram: A4-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a4_right
+    type: shelf
+    aisle: '4'
+    planogram: A4-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a4_floor
+    type: aisle
+    aisle: '4'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam05
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM05_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.105
+  zones:
+  - id: a5_left
+    type: shelf
+    aisle: '5'
+    planogram: A5-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a5_right
+    type: shelf
+    aisle: '5'
+    planogram: A5-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a5_floor
+    type: aisle
+    aisle: '5'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam06
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM06_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.106
+  zones:
+  - id: a6_left
+    type: shelf
+    aisle: '6'
+    planogram: A6-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a6_right
+    type: shelf
+    aisle: '6'
+    planogram: A6-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a6_floor
+    type: aisle
+    aisle: '6'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam07
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM07_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.107
+  zones:
+  - id: a7_left
+    type: shelf
+    aisle: '7'
+    planogram: A7-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a7_right
+    type: shelf
+    aisle: '7'
+    planogram: A7-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a7_floor
+    type: aisle
+    aisle: '7'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam08
+  profile_id: reolink_8mp_4k
+  role: overhead
+  rtsp_main_env: SCS_CAM08_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 60
+  onvif_host: 10.20.0.108
+  zones:
+  - id: a8_left
+    type: shelf
+    aisle: '8'
+    planogram: A8-L
+    polygon: [[0.02, 0.05], [0.38, 0.05], [0.3, 0.98], [0.02, 0.98]]
+  - id: a8_right
+    type: shelf
+    aisle: '8'
+    planogram: A8-R
+    polygon: [[0.62, 0.05], [0.98, 0.05], [0.98, 0.98], [0.7, 0.98]]
+  - id: a8_floor
+    type: aisle
+    aisle: '8'
+    polygon: [[0.38, 0.05], [0.62, 0.05], [0.7, 0.98], [0.3, 0.98]]
+- camera_id: cam09
+  profile_id: reolink_8mp_4k
+  role: entrance
+  rtsp_main_env: SCS_CAM09_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 45
+  onvif_host: 10.20.0.109
+  pose: false
+  zones:
+  - id: door
+    type: entry_exit
+    polygon: [[0.3, 0.55], [0.7, 0.55], [0.75, 1.0], [0.25, 1.0]]
+  - id: front_floor
+    type: aisle
+    polygon: [[0.05, 0.1], [0.95, 0.1], [0.95, 0.55], [0.05, 0.55]]
+- camera_id: cam10
+  profile_id: reolink_8mp_4k
+  role: checkout
+  rtsp_main_env: SCS_CAM10_RTSP_MAIN
+  mount_height_m: 3.0
+  tilt_deg: 55
+  onvif_host: 10.20.0.110
+  zones:
+  - id: counter
+    type: checkout
+    polygon: [[0.2, 0.45], [0.8, 0.45], [0.85, 0.95], [0.15, 0.95]]
+  - id: impulse_rack
+    type: high_value
+    planogram: CHK-impulse
+    polygon: [[0.82, 0.3], [0.98, 0.3], [0.98, 0.7], [0.86, 0.7]]
+  - id: behind_counter
+    type: staff_only
+    polygon: [[0.2, 0.05], [0.8, 0.05], [0.8, 0.4], [0.2, 0.4]]
+- camera_id: cam11
+  profile_id: amcrest_8mp_4k
+  role: shelf
+  rtsp_main_env: SCS_CAM11_RTSP_MAIN
+  mount_height_m: 2.2
+  tilt_deg: 20
+  onvif_host: 10.20.0.111
+  zones:
+  - id: cooler_doors_1_4
+    type: shelf
+    aisle: cooler
+    planogram: COOL-D1-D4
+    polygon: [[0.05, 0.08], [0.95, 0.08], [0.95, 0.85], [0.05, 0.85]]
+- camera_id: cam12
+  profile_id: amcrest_8mp_4k
+  role: shelf
+  rtsp_main_env: SCS_CAM12_RTSP_MAIN
+  mount_height_m: 2.2
+  tilt_deg: 20
+  onvif_host: 10.20.0.112
+  zones:
+  - id: snack_endcap
+    type: high_value
+    aisle: endcap
+    planogram: END-1
+    polygon: [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
+recording:
+  segment_s: 60
+  rtsp_transport: tcp
+  stream: main
+retention:
+  segments_hours: 72
+  clips_days: 30
+  events_days: 90
+  disk_high_pct: 85
+  disk_low_pct: 75
+privacy:
+  audio: false
+  face_recognition: false
+  blur_faces_on_export: true
+  # CI gates on the blur stage's face recall (docs/reports/store-zero-face-blur.md); each is a measured value
+  # rounded down, so never lower one. Still photos, one frame alone (python -m scs.site.blur_eval score):
+  blur_min_recall: 0.97
+  blur_min_conf: 0.2
+  blur_dark_conf: 0.1  # dark and grayscale (IR) frames; the hold below covers what a single frame misses
+  blur_min_recall_by_variant: {ir: 0.98, low_light: 0.92, motion: 0.96, h264: 0.97, overhead: 0.96, wide_4k: 0.95}
+  # Real video with the store's hold (python -m scs.site.blur_video_eval score); low light needs the hold:
+  blur_hold_frames: 6
+  blur_min_video_recall_by_variant: {clean: 0.97, ir: 0.98, low_light: 0.96, motion: 0.98}
+interaction:
+  zone_types:
+  - shelf
+  - high_value
+  wrist_min_conf: 0.3
+  hand_extend: 0.25
+  enter_frames: 2
+  exit_frames: 3
+  max_s: 30
+  pre_roll_s: 4
+  post_roll_s: 4
+inference:
+  detector: dfine
+  tracker: appearance
+  pose_backend: scs.perception.pose_rtmpose:RTMPoseTRT
+  pose_kwargs:
+    engine_path: /srv/scs/models/rtmpose/rtmpose-m_body7_b32_fp16.engine
+    model_id: rtmpose-m-body7@trt-fp16
+  detector_kwargs:
+    engine: /srv/scs/models/dfine-s/dfine_bf16_b16.engine
+  detect_fps: 10
+  max_batch: 16
+  batch_deadline_s: 0.02
+  decode: nvdec
+  people_per_camera: 3
+dashboard:
+  host: 127.0.0.1
+  port: 8780
+# planogram id -> SKUs on that shelf face, from the store's planogram sheet (ticket 2). Each manifest line
+# carries its zone's list as sku_candidates; validate flags zone planogram ids missing from a loaded sheet.
+planograms: {}
+# camera-config pushes each camera's profile main stream plus these over ONVIF (python -m scs.site camera-config).
+# Set ntp_server to the store's NTP source (e.g. the box's address) before running with --apply.
+camera_settings: {keyframe_s: 1.0}

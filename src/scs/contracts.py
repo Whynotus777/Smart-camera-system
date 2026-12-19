@@ -26,7 +26,17 @@ Conventions
 from __future__ import annotations
 
 import uuid
-from enum import StrEnum
+from enum import Enum
+
+try:
+    from enum import StrEnum
+except ImportError:  # Python 3.10, which the Jetson image uses because its torch wheel is cp310
+
+    class StrEnum(str, Enum):  # type: ignore[no-redef]  # noqa: UP042
+        def __str__(self) -> str:
+            return str(self.value)
+
+
 from pathlib import Path
 from typing import Annotated, Any, Literal
 

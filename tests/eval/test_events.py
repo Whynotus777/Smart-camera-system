@@ -116,7 +116,10 @@ def test_curve_and_budget_threshold():
         (0.4, 3 / 4, 1.5),  # tie at 0.4: both preds enter together (tp + duplicate)
         (0.1, 4 / 4, 1.5),
     ]
-    assert [(p["threshold"], p["recall"], p["fa_per_hour"]) for p in pts] == pytest.approx(expect)
+    got = [(p["threshold"], p["recall"], p["fa_per_hour"]) for p in pts]
+    assert len(got) == len(expect)
+    for g, e in zip(got, expect, strict=True):
+        assert g == pytest.approx(e)
     assert threshold_at_budget(r, 0.0) == 0.8
     assert threshold_at_budget(r, 1.0) == 0.5
     assert threshold_at_budget(r, 1.4) == 0.5

@@ -92,6 +92,7 @@ class StreamSource:
         queue_size: int = 4,
         reconnect: bool = True,
         end_on_eos: bool = False,
+        end_on_open_error: bool = False,
         stall_timeout_s: float = 3.0,
         connect_timeout_s: float = 10.0,
         backoff: Backoff | None = None,
@@ -108,6 +109,7 @@ class StreamSource:
         self.output: Output = output
         self.reconnect = reconnect  # retry after errors/stalls (with backoff)
         self.end_on_eos = end_on_eos  # finite sources (files) end at EOS; cameras reconnect
+        self.end_on_open_error = end_on_open_error  # files: an error before the first frame is permanent
         self.stall_timeout_s = stall_timeout_s
         self.connect_timeout_s = connect_timeout_s
         self.backoff = backoff or Backoff()
@@ -326,6 +328,7 @@ class StreamSource:
         try:
             while not self._stop.is_set():
                 self._reset_session_state()
+                decoded_before = self.stats.decoded
                 self._abort.clear()
                 self._stall_flag = False
                 reason, detail = self._run_session()
@@ -333,7 +336,9 @@ class StreamSource:
                     break
                 if reason == "error":
                     self.stats.on_error(detail)
-                if (reason == "eos" and self.end_on_eos) or not self.reconnect:
+                dead_open = (self.end_on_open_error and reason == "error"
+                             and self.stats.decoded == decoded_before)
+                if (reason == "eos" and self.end_on_eos) or not self.reconnect or dead_open:
                     state = "eos" if reason == "eos" else "disconnected"
                     self.health.emit(state, self.epoch, f"{reason}: {detail}", stats=self.stats.snapshot())
                     break

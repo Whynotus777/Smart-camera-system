@@ -1,0 +1,42 @@
+# The store stack: one container per role from one image, host networking for camera RTSP/ONVIF,
+# all state under /srv/scs, camera URLs from a root-only env file; only `live` gets the GPU.
+# Run from the repo root: SCS_STORE=store-zero docker compose -f deploy/store/compose.yaml up -d
+x-role: &role
+  image: scs-site:${SCS_TAG:-latest}
+  build:  # SCS_BASE / SCS_ENGINE_DEPS let CI build a CPU image (no NVIDIA base, no engine-build packages)
+    context: ../..
+    dockerfile: deploy/store/Dockerfile
+    args: {BASE: "${SCS_BASE:-nvcr.io/nvidia/pytorch:25.03-py3}", ENGINE_DEPS: "${SCS_ENGINE_DEPS-transformers onnx}"}
+  network_mode: host
+  restart: unless-stopped
+  env_file: ["${SCS_ENV_FILE:-/etc/scs/store.env}"]  # SCS_ENV_FILE: a second stack on one host (the failover drill) brings its own
+  volumes: ["/srv/scs:/srv/scs", "../../configs:/opt/scs/configs:ro"]  # store configs come from the host, so restore.sh needs no rebuild
+  logging: {driver: local, options: {max-size: 20m, max-file: "5"}}
+
+services:
+  record:
+    <<: *role
+    command: [run, record, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  live:
+    <<: *role
+    command: [run, live, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu, video, compute, utility]}]
+  clips:
+    <<: *role
+    command: [run, clips, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  retention:
+    <<: *role
+    command: [run, retention, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  status:
+    <<: *role
+    command: [run, status, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  upload:
+    <<: *role
+    command: [run, upload, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]
+  standby:  # warm spare box only (ha.mode: standby): docker compose --profile standby up -d standby status
+    <<: *role
+    profiles: [standby]
+    command: [run, standby, "configs/stores/${SCS_STORE:?set SCS_STORE}.yaml"]

@@ -101,7 +101,7 @@ def test_torch_crop_matches_numpy():
     from scs.perception.pose import crop_batch
 
     b = crop_batch(torch.from_numpy(img), gs).numpy()
-    np.testing.assert_allclose(a, b, atol=1e-2)
+    np.testing.assert_allclose(a, b, atol=0.05)  # newer torch bilinear differs by up to ~0.02 of 255
 
 
 # ---------------------------------------------------------------- estimator + identity
@@ -137,6 +137,25 @@ def test_estimator_batches_by_max_batch():
     ]
     out = TopDownPoseEstimator(be).estimate(_ref(0), np.zeros((H, W, 3), np.uint8), tracks)
     assert be.calls == [4, 4, 2] and [p.track_id for p in out] == list(range(10))
+
+
+def test_estimate_many_equals_per_frame_estimates_in_shared_batches():
+    be = ArgmaxBackend()
+    est = TopDownPoseEstimator(be)
+    rng = np.random.default_rng(0)
+    jobs = []
+    for seq, n in enumerate([3, 0, 2]):
+        tracks = [
+            Track(frame=_ref(seq), track_id=i, bbox=(100 + 50 * i, 100, 140 + 50 * i, 300), score=0.9)
+            for i in range(n)
+        ]
+        jobs.append((_ref(seq), rng.integers(0, 255, (H, W, 3), dtype=np.uint8), tracks))
+    many = est.estimate_many(jobs)
+    assert be.calls == [4, 1]  # five crops from three frames, not one call per frame
+    be.calls.clear()
+    assert many == [est.estimate(*job) for job in jobs]
+    assert [len(m) for m in many] == [3, 0, 2]
+    assert est.estimate_many([jobs[1]]) == [[]]
 
 
 @pytest.mark.parametrize(

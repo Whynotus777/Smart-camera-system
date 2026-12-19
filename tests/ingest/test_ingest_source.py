@@ -259,3 +259,20 @@ def test_live_sources_have_no_media_time():
     refs = [r for r, _ in src.frames()]
     src.close()
     assert all(r.source_ts is None for r in refs)
+
+
+def test_file_that_fails_before_its_first_frame_ends_instead_of_retrying_forever():
+    # e.g. decode="nvdec" on a box without NVDEC: the error repeats, so frames() must return, not block.
+    src = _src(FakeSession(n=0, end="error"), end_on_eos=True, end_on_open_error=True)
+    t = threading.Thread(target=lambda: list(src.frames()), daemon=True)
+    t.start()
+    t.join(5)
+    assert not t.is_alive() and src.stats.reconnects == 0
+    src.close()
+
+
+def test_file_that_fails_after_frames_still_reconnects():
+    src = _src(FakeSession(n=3, end="error"), FakeSession(n=3), end_on_eos=True, end_on_open_error=True)
+    got = list(src.frames())
+    assert len(got) == 6 and src.stats.reconnects == 1
+    src.close()

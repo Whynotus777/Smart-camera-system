@@ -196,19 +196,36 @@ class TopDownPoseEstimator:
 
     def estimate(self, frame: FrameRef, image: torch.Tensor | np.ndarray, tracks: list[Track]) -> list[Pose]:
         """Crop from `image` (HWC uint8 main-stream frame; torch on GPU for speed, numpy works)."""
-        self.check_inputs(frame, image, tracks)
-        crop = crop_batch_np if isinstance(image, np.ndarray) else crop_batch
-        keep = [t for t in tracks if min(t.bbox[2] - t.bbox[0], t.bbox[3] - t.bbox[1]) >= self.min_box_px]
-        if not keep:
-            return []
-        geoms = [crop_geometry(t.bbox, self.backend.input_wh, self.padding) for t in keep]
-        kps = np.concatenate(
-            [
-                self.backend.infer(crop(image, geoms[i : i + self.backend.max_batch]))
-                for i in range(0, len(geoms), self.backend.max_batch)
-            ]
-        )
-        return [self._to_pose(frame, t, g, k) for t, g, k in zip(keep, geoms, kps, strict=True)]
+        return self.estimate_many([(frame, image, tracks)])[0]
+
+    def estimate_many(
+        self, jobs: Sequence[tuple[FrameRef, torch.Tensor | np.ndarray, list[Track]]]
+    ) -> list[list[Pose]]:
+        """One poses list per (frame, image, tracks) job; the jobs share the backend batches."""
+        planned = []
+        for frame, image, tracks in jobs:
+            self.check_inputs(frame, image, tracks)
+            crop = crop_batch_np if isinstance(image, np.ndarray) else crop_batch
+            keep = [t for t in tracks if min(t.bbox[2] - t.bbox[0], t.bbox[3] - t.bbox[1]) >= self.min_box_px]
+            geoms = [crop_geometry(t.bbox, self.backend.input_wh, self.padding) for t in keep]
+            planned.append((frame, keep, geoms, crop(image, geoms) if keep else None))
+        parts = [c for *_, c in planned if c is not None]
+        if not parts:
+            return [[] for _ in jobs]
+        if isinstance(parts[0], np.ndarray):
+            crops = np.concatenate(parts)
+        else:
+            import torch
+
+            crops = torch.cat(parts)
+        step = self.backend.max_batch
+        kps = np.concatenate([self.backend.infer(crops[i : i + step]) for i in range(0, len(crops), step)])
+        out, at = [], 0
+        for frame, keep, geoms, _ in planned:
+            rows = kps[at : at + len(keep)]
+            at += len(keep)
+            out.append([self._to_pose(frame, t, g, k) for t, g, k in zip(keep, geoms, rows, strict=True)])
+        return out
 
     def _to_pose(self, frame: FrameRef, track: Track, geom: CropGeometry, kp: np.ndarray) -> Pose:
         xy = geom.to_frame(kp[:, :2])

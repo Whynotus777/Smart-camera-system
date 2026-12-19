@@ -3,6 +3,26 @@
 # on each target and record the new engine hash under `engines`.
 # Keys: id → {task, license, use, source, recipe, engines: [{gpu, trt, sha256, ...}]}
 
+yunet-face:
+  task: "store clip face blur (detection only: boxes, no landmarks kept, no identity)"
+  license: MIT (github.com/opencv/opencv_zoo, models/face_detection_yunet; YuNet by Wu et al.)
+  use: prod
+  source:
+    url: https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+    sha256: 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+  recipe: python -m scs.site fetch-models  # downloads to models/yunet/, verifies the sha256
+  notes: Runs on the CPU through cv2.FaceDetectorYN at confidence 0.2; recall in docs/reports/store-zero-face-blur.md.
+
+dfine-s-person:
+  task: store clip face-blur fail-safe (person boxes only; the head of a person with no detected face is pixelated)
+  license: Apache-2.0 (D-FINE code; COCO-only weights, the obj2coco/obj365 variants are not used)
+  use: prod
+  source:
+    url: https://huggingface.co/onnx-community/dfine_s_coco-ONNX/resolve/a3cf03147a9b86c78475139115c8ac142577352d/onnx/model.onnx
+    sha256: cd8a49a945feda6d28c6304ae8ae85c2759ba1d78a5a83a22c5ce8db82ef7238
+  recipe: python -m scs.site fetch-models  # downloads to models/dfine-s/dfine_s_coco.onnx, verifies the sha256
+  notes: CPU through onnxruntime, 640x640 stretch input, outputs logits (class 0 = person) and normalised cxcywh boxes. Clip export refuses to run without it (privacy.blur_people = dfine, the default).
+
 dfine-s:
   task: T03 person detector (production candidate)
   license: Apache-2.0 (code github.com/Peterande/D-FINE, HF transformers; weights model card)
@@ -84,3 +104,16 @@ yolo11s-retail:
       onnx_sha256: 2fd0aa632d21dfada3c57b35bcf1b8b4d6246b699020c5c1e1e25a7d991ae72a
       engine_sha256: 198dcc1995778a7436668aed34446d42fe572fed0a78cbdcdd3070a048e7ba27
       path: models/yolo11s-retail/best_fp16_b16.engine
+
+rtmpose-m-body7:
+  task: T04 top-down COCO17 pose on person crops (the shelf-reach wrist), 256x192 input, SimCC heads
+  license: Apache-2.0 (OpenMMLab MMPose RTMPose; weights pretrained on body7)
+  use: prod candidate
+  source:
+    url: https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504.zip
+    sha256: f7fbb6c5c11a1bb70f3d445e4ddec5d144ea89ad5649c081ef976f9b24a0b741  # the zip
+    member: 20230831/rtmpose_onnx/rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504/end2end.onnx
+    member_sha256: 5c0a4bf67953e6d2ac43ce15e77dc9d5d354ae18430a47d2c5963a7bc5683e3c
+  recipe: python -m scs.perception.pose_rtmpose fetch  # into models/rtmpose/, both hashes checked, fails closed
+  engines: scripts/build_rtmpose_engine.sh  # trtexec --fp16, batch 1-32, writes <engine>.recipe.json; record its hashes per GPU
+  notes: ONNX Runtime CPU is scs.perception.pose_rtmpose.RTMPoseOnnx and TensorRT is RTMPoseTRT, both from this ONNX (input named input, outputs simcc_x and simcc_y).

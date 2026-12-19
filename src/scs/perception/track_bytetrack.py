@@ -44,13 +44,13 @@ class ByteTrackConfig:
 class ByteTracker:
     """Implements `scs.perception.base.Tracker`. `frame` is ignored (motion-only)."""
 
-    def __init__(self, cfg: ByteTrackConfig | None = None) -> None:
+    def __init__(self, cfg: ByteTrackConfig | None = None, id_start: int = 0) -> None:
         self.cfg = cfg or ByteTrackConfig()
         self.det_thresh = self.cfg.track_thresh + 0.1
         self.max_time_lost = int(self.cfg.frame_rate / 30.0 * self.cfg.track_buffer)
         self.kf = KalmanFilterXYAH()
         self.frame_id = 0
-        self._next_id = 0
+        self._next_id = id_start  # live starts at a random offset: ids never repeat across restarts
         self.tracked: list[STrack] = []
         self.lost: list[STrack] = []
         self.removed: list[STrack] = []
