@@ -846,7 +846,7 @@ def skip_alerts(d: dict[str, Any], n: int | None) -> dict[str, Any]:
     return d | {"alerts": rest, "count": len(rest), "offset": n, "offset_total": len(d["alerts"])}
 
 
-def alert_page_links(d: dict[str, Any], params: list[str]) -> str:
+def alert_page_links(d: dict[str, Any], params: list[str], path: str = "/fleet/alerts") -> str:
     """The alerts X-Y of N line with prev/next links stepping by ?limit=, when paging is in use."""
     off, lim = d.get("offset") or 0, d.get("limit")
     if not off and lim is None:
@@ -856,7 +856,7 @@ def alert_page_links(d: dict[str, Any], params: list[str]) -> str:
 
     def href(o: int) -> str:
         q = "&".join(base + ([f"offset={o}"] if o else []))
-        return html.escape("/fleet/alerts" + ("?" + q if q else ""))
+        return html.escape(path + ("?" + q if q else ""))
 
     parts = []
     if off:
@@ -936,7 +936,8 @@ def store_alerts_html(d: dict[str, Any]) -> str:
         + ([] if "sort" not in d else ["sort=" + d["sort"]])
         + limit_param(d)
     )
-    q = e("?" + "&".join(params)) if params else ""
+    kept_off = params + ([f"offset={d['offset']}"] if d.get("offset") else [])
+    q = e("?" + "&".join(kept_off)) if kept_off else ""
     base = f"/fleet/stores/{link}/alerts"
     rows = "".join(
         f"<tr><td>{e(str(x.get('key')))}</td><td>{e(str(x.get('since')))}</td></tr>" for x in d["alerts"]
@@ -967,7 +968,7 @@ def store_alerts_html(d: dict[str, Any]) -> str:
         f'<input type="hidden" name="{"key" if k == "key_filter" else k}" value="{e(str(d[k]), quote=True)}">'
         for k in ("severity", "key_filter", "sort", "limit")
         if k in d
-    )
+    ) + (f'<input type="hidden" name="offset" value="{d["offset"]}">' if d.get("offset") else "")
     form = (
         f'<form method="get" action="{base}"><input type="search" name="q" placeholder="find alert"'
         f' value="{e(q_text or "", quote=True)}">{hidden}</form>'
@@ -1009,6 +1010,7 @@ def store_alerts_html(d: dict[str, Any]) -> str:
         f'<a href="/fleet/stores/{link}/alerts.csv{q}">CSV</a></p>'
         f"<h1>Alerts: {e(store)}</h1>{form}{clear}{breach}<p>{fresh}</p><p>filter by severity: {strip}</p>"
         f"{alert_sort_links(d, base, STORE_ALERT_SORTS)}<p>limit: {caps}</p>{limit_part}"
+        f"{alert_page_links(d, params, base)}"
         f"<h2>active alerts: {d['count']}</h2>{table}"
     )
 
@@ -1197,6 +1199,8 @@ def make_handler(
                     if not key_ok
                     else (400, "invalid limit")
                     if not limit_query(self.path)[1]
+                    else (400, "invalid offset")
+                    if not offset_query(self.path)[1]
                     else (503, "snapshot unavailable")
                     if got is None
                     else (404, "unknown store")
@@ -1221,7 +1225,7 @@ def make_handler(
                     if sev is not None:
                         d = filter_severity(d, sev)
                     d = sort_alerts(d, a_sort)
-                    d = cap_alerts(d, limit_query(self.path)[0])
+                    d = cap_alerts(skip_alerts(d, offset_query(self.path)[0]), limit_query(self.path)[0])
                     if api:
                         ctype, body = "application/json", json.dumps(d)
                     elif store_alerts_page:

@@ -186,6 +186,13 @@ They also accept an optional `?limit=` cap: a positive integer that keeps only t
 after the `?severity=`, `?key=` and `?q=` filters and `?sort=` are applied. The severity strip counts are
 taken before this cap. Empty, zero, negative or non-integer values answer `400`. The page has a limit strip
 (1, 5, 10), keeps `?limit=` in its links, strips and search form, and shows a clear-limit link.
+They also accept the same optional `?offset=` skip: a non-negative integer (`0` allowed) that drops that
+many alerts after the `?severity=`, `?key=` and `?q=` filters and `?sort=`, and before `?limit=`. The
+severity strip counts are taken before pagination, and an offset past the end returns no alerts. Empty,
+negative or non-integer values answer `400`. The page keeps `?offset=` in its CSV and JSON links and
+search form, while its severity, sort, limit and clear links start again from the first alert. When
+`?limit=` is active or the offset is positive, it shows an alerts X-Y of N line with prev/next links
+that step by the limit.
 
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
