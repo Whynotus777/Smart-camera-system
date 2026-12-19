@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlspli
 
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
+from scs.site.http_cache import etag_matches, fleet_etag_basis
 from scs.site.sec_headers import send_security_headers
 
 COLOURS = {"ok": "#1a7f37", "warn": "#9a6700", "critical": "#cf222e", "unreachable": "#cf222e"}
@@ -684,16 +685,6 @@ def page_meta(d: dict[str, Any], key: str) -> dict[str, Any]:
     return d | meta
 
 
-def etag_matches(header: str | None, etag: str) -> bool:
-    """Whether an If-None-Match header matches etag: *, exact, comma-separated lists, weak W/ ignored."""
-    if header is None:
-        return False
-    if header.strip() == "*":
-        return True
-    tags = [t.strip().removeprefix("W/") for t in header.split(",")]
-    return etag in tags
-
-
 def page_headers(d: dict[str, Any], key: str, path: str) -> list[tuple[str, str]]:
     """Pagination headers (X-Total-Count, X-Offset, X-Has-More, X-Limit when limited) for a paged body."""
     m = page_meta(d, key)
@@ -1353,7 +1344,7 @@ def make_handler(
                 ctype = "text/html; charset=utf-8"
             data = body.encode()
             if extra and code == 200:
-                etag = '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
+                etag = '"' + hashlib.sha256(fleet_etag_basis(body, ctype)).hexdigest()[:16] + '"'
                 extra = extra + [("ETag", etag)]
                 if etag_matches(self.headers.get("If-None-Match"), etag):
                     code, data, self.head_only = 304, b"", True

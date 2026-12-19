@@ -29,7 +29,7 @@ from scs.site import camconfig, metrics, watchdog
 from scs.site import clock as clocks
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
-from scs.site.fleet_view import etag_matches
+from scs.site.http_cache import etag_matches
 from scs.site.hwdetect import read_state as read_detector
 from scs.site.hwvideo import read_state
 from scs.site.quarantine import stats as quarantine_stats

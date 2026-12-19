@@ -13,6 +13,8 @@ from test_site_fleet_alerts_q import base_of
 from test_site_fleet_sort import setup
 from test_site_fleet_store_alerts_page import setup as store_setup
 
+from scs.site.http_cache import fleet_etag_basis
+
 pytest_plugins = ["test_site_fleet_snapshot"]
 
 NAMES = ("ETag", "X-Total-Count", "X-Offset", "X-Has-More", "X-Limit", "Link")
@@ -31,7 +33,9 @@ def fetch(url, inm=None, method="GET"):
 
 
 def quoted(body):
-    return '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+    """Expected ETag: SHA-256 of the body, or of JSON without its volatile snapshot_age_s."""
+    ctype = "application/json" if body.lstrip().startswith(b"{") else "text/csv"
+    return '"' + hashlib.sha256(fleet_etag_basis(body.decode(), ctype)).hexdigest()[:16] + '"'
 
 
 def check_endpoint(url, bad):

@@ -37,7 +37,7 @@ from scs.app.crash import crashpoint
 from scs.app.labels import export_labels
 from scs.app.roles import clip_dir, db_path, log, role_lock
 from scs.app.store import DECISIONS, ReviewConflict, Store
-from scs.site.fleet_view import etag_matches
+from scs.site.http_cache import etag_matches
 from scs.site.sec_headers import send_security_headers
 
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
