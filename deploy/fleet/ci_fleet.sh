@@ -494,6 +494,13 @@ echo "privacy breach: ?sort=state and alerts put mock-store first, store_id orde
 curl -sf 'http://127.0.0.1:8090/fleet/alerts?q=mock' | grep -q 'name="q" placeholder="find alert" value="mock"' || die "privacy breach: /fleet/alerts?q=mock search box missing or not filled"
 curl -sf 'http://127.0.0.1:8090/fleet/alerts?q=mock' | grep -q '<a href="/fleet/alerts.csv?q=mock">CSV</a>' || die "privacy breach: /fleet/alerts?q=mock CSV link does not keep q"
 echo "privacy breach: ?q= alert search matches store id or key on /fleet/alerts, /api/fleet/alerts and /fleet/alerts.csv, combines with ?severity=; search box and CSV link keep q"
+alert_sorted() { curl -s "http://127.0.0.1:8090/api/fleet/alerts$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("sort"), d.get("count"), sorted(a["key"] for a in d.get("alerts", [])))'; }
+[[ $(alert_sorted '?sort=severity') == "severity 1 ['privacy']" && $(alert_sorted '?sort=newest&severity=critical&q=mock') == "newest 1 ['privacy']" ]] || die "privacy breach: /api/fleet/alerts ?sort= unexpected: $(alert_sorted '?sort=severity')"
+[[ $(curl -s 'http://127.0.0.1:8090/fleet/alerts.csv?sort=oldest' | grep -c mock-store) == 1 ]] || die "privacy breach: /fleet/alerts.csv?sort=oldest missing the privacy row"
+[[ $(page_code '/api/fleet/alerts?sort=bogus') == 400 && $(page_code '/fleet/alerts?sort=') == 400 && $(page_code '/fleet/alerts.csv?sort=since') == 400 ]] || die "privacy breach: unknown or empty alerts ?sort= is not 400"
+curl -sf 'http://127.0.0.1:8090/fleet/alerts?sort=oldest' | grep -q '<a href="/fleet/alerts.csv?sort=oldest">CSV</a>' || die "privacy breach: /fleet/alerts?sort=oldest CSV link does not keep sort"
+curl -sf 'http://127.0.0.1:8090/fleet/alerts?sort=oldest' | grep -q 'sort by: ' || die "privacy breach: /fleet/alerts?sort=oldest missing the sort strip"
+echo "privacy breach: alerts ?sort= severity/newest keep the privacy alert and echo sort; CSV sorted; sort strip and CSV link keep sort; unknown/empty sort 400"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet?state=breach">breach 1</a>' || die "privacy breach: /fleet summary strip missing the breach 1 filter link"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet?state=ok">ok 2</a>' || die "privacy breach: /fleet summary strip missing the ok 2 filter link"
 echo "privacy breach: /fleet summary strip links breach 1 and ok 2 to the state filters"

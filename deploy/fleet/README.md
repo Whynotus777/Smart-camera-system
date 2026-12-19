@@ -128,6 +128,11 @@ alert's store id or key, which combines with `?store=` and `?severity=`. A blank
 `/fleet/alerts` has a search box that keeps the active filters, and its CSV, JSON and severity-strip links
 keep `?q=`.
 
+The same three routes also accept an optional `?sort=` order: `severity` (worst first: critical,
+warning, notice), `oldest` (longest-running first), `newest` or `store_id`, with ties broken by store id
+then key. It combines with `?store=`, `?severity=` and `?q=`. `/fleet/alerts` has a sort strip that keeps
+the active filters, and its links and search form keep `?sort=`. Any other or empty value answers `400`.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the

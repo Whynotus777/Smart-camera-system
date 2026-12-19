@@ -310,6 +310,7 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         ([] if store is None else ["store=" + quote(str(store), safe="")])
         + ([] if "severity" not in d else ["severity=" + d["severity"]])
         + ([] if not q_text else ["q=" + quote(q_text, safe="")])
+        + ([] if "sort" not in d else ["sort=" + d["sort"]])
     )
     suffix = "?" + "&".join(params) if params else ""
     head = (
@@ -348,7 +349,7 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
     strip = severity_links(d) if "severity_counts" in d else ""
     hidden = "".join(
         f'<input type="hidden" name="{k}" value="{e(str(v), quote=True)}">'
-        for k, v in (("store", store), ("severity", d.get("severity")))
+        for k, v in (("store", store), ("severity", d.get("severity")), ("sort", d.get("sort")))
         if v is not None
     )
     form = (
@@ -357,9 +358,12 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
     )
     clear = ""
     if q_text:
-        keep = "?" + "&".join(params[:-1]) if params[:-1] else ""
+        kept = [x for x in params if not x.startswith("q=")]
+        keep = "?" + "&".join(kept) if kept else ""
         clear = f'<p>matching: {e(q_text)} &middot; <a href="/fleet/alerts{e(keep)}">clear search</a></p>'
-    return head + form + clear + breach + f"<p>{fresh}</p>{strip}<h2>active alerts: {d['count']}</h2>{table}"
+    sorts = alert_sort_links(d) if code == 200 else ""
+    body = head + form + clear + breach + f"<p>{fresh}</p>{strip}{sorts}<h2>active alerts: {d['count']}</h2>"
+    return body + table
 
 
 ROLLUP_API = "/api/fleet/summary"
@@ -473,6 +477,34 @@ def filter_q(s: dict[str, Any], q: str | None) -> dict[str, Any]:
     return s | {"stores": rows, "q_filter": q}
 
 
+ALERT_SORTS = ("severity", "oldest", "newest", "store_id")
+LEVEL_RANK = {"critical": 0, "warning": 1, "notice": 2}
+
+
+def alert_sort_query(path: str) -> tuple[str | None, bool]:
+    """The ?sort= value on the alerts routes (None if absent) and whether it is one of ALERT_SORTS."""
+    sort = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("sort", [])), None)
+    return sort, sort is None or sort in ALERT_SORTS
+
+
+def sort_alerts(d: dict[str, Any], sort: str | None) -> dict[str, Any]:
+    """Order alerts by ?sort=: severity, oldest, newest or store; ties by store, key."""
+    if sort is None or "alerts" not in d:
+        return d
+
+    def key(a: dict[str, Any]) -> tuple[Any, ...]:
+        sid, k, since = str(a.get("store_id")), str(a.get("key")), a.get("since")
+        if sort == "severity":
+            return (LEVEL_RANK[SEVERITY.get(k, "warning")], sid, k)
+        if sort in ("oldest", "newest") and isinstance(since, int | float) and not isinstance(since, bool):
+            return (False, since if sort == "oldest" else -since, sid, k)
+        if sort in ("oldest", "newest"):
+            return (True, 0, sid, k)
+        return (sid, k)
+
+    return d | {"alerts": sorted(d["alerts"], key=key), "sort": sort}
+
+
 def filter_alert_q(d: dict[str, Any], q: str | None) -> dict[str, Any]:
     """The alerts report keeping alerts whose store_id or key contains q (case-insensitive), plus q_filter."""
     if not q:
@@ -579,12 +611,27 @@ def severity_query(path: str) -> tuple[str | None, bool]:
     return sev, sev is None or sev in SEVERITY_FILTERS
 
 
+def alert_sort_links(d: dict[str, Any]) -> str:
+    """Strip of clickable ?sort= orders for /fleet/alerts, keeping active store, severity and q filters."""
+    store = d.get("store")
+    base = [] if store is None else ["store=" + quote(str(store), safe="")]
+    base += [] if "severity" not in d else ["severity=" + d["severity"]]
+    base += [] if not d.get("q_filter") else ["q=" + quote(d["q_filter"], safe="")]
+    items = []
+    for o in ALERT_SORTS:
+        href = html.escape("/fleet/alerts?" + "&".join(base + ["sort=" + o]))
+        items.append(f'<a href="{href}">{f"<b>{o}</b>" if d.get("sort") == o else o}</a>')
+    return "<p>sort by: " + " &middot; ".join(items) + "</p>"
+
+
 def severity_links(d: dict[str, Any]) -> str:
     """Strip of clickable ?severity= filters (all, critical, warn) with counts, keeping ?store= if active."""
     store = d.get("store")
     base = [] if store is None else ["store=" + quote(str(store), safe="")]
     if d.get("q_filter"):
         base.append("q=" + quote(d["q_filter"], safe=""))
+    if "sort" in d:
+        base.append("sort=" + d["sort"])
     counts = d["severity_counts"]
 
     def link(label: str, n: int, sev: str | None) -> str:
@@ -724,9 +771,14 @@ def make_handler(
                 store = next(iter(query.get("store", [])), None)
                 code, d = alerts_report(got, snap is not None, store)
                 sev, sev_ok = severity_query(self.path)
+                a_sort, a_sort_ok = alert_sort_query(self.path)
                 if not sev_ok:
                     code = 400
                     d = {"error": "unknown severity", "allowed": list(SEVERITY_FILTERS)}
+                elif not a_sort_ok:
+                    sev_ok = False
+                    code = 400
+                    d = {"error": "unknown sort", "allowed": list(ALERT_SORTS)}
                 if sev_ok:
                     d = filter_alert_q(d, q_query(self.path))
                     levels = [SEVERITY.get(str(x.get("key")), "warning") for x in d["alerts"]]
@@ -734,10 +786,12 @@ def make_handler(
                     d = d | {"severity_counts": counts, "severity_all": len(d["alerts"])}
                 if sev is not None and sev_ok:
                     d = filter_severity(d, sev)
+                if sev_ok:
+                    d = sort_alerts(d, a_sort)
                 if alerts_api:
                     ctype, body = "application/json", json.dumps(d)
                 elif not sev_ok:
-                    ctype, body = "text/plain; charset=utf-8", "unknown severity\n"
+                    ctype, body = "text/plain; charset=utf-8", d["error"] + "\n"
                 elif alerts_csv_req:
                     ctype = "text/csv; charset=utf-8"
                     body = alerts_csv(d) if code == 200 else "snapshot unavailable\r\n"
