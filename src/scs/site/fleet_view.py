@@ -300,8 +300,11 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
     """The alerts triage page as HTML from the alerts API body; every store id and alert field is escaped."""
     e = html.escape
     store = d.get("store")
-    params = ([] if store is None else ["store=" + quote(str(store), safe="")]) + (
-        [] if "severity" not in d else ["severity=" + d["severity"]]
+    q_text = d.get("q_filter")
+    params = (
+        ([] if store is None else ["store=" + quote(str(store), safe="")])
+        + ([] if "severity" not in d else ["severity=" + d["severity"]])
+        + ([] if not q_text else ["q=" + quote(q_text, safe="")])
     )
     suffix = "?" + "&".join(params) if params else ""
     head = (
@@ -338,7 +341,20 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         )
         table = f"<table><tr><th>store</th><th>alert</th><th>since</th></tr>{rows}</table>"
     strip = severity_links(d) if "severity_counts" in d else ""
-    return head + breach + f"<p>{fresh}</p>{strip}<h2>active alerts: {d['count']}</h2>{table}"
+    hidden = "".join(
+        f'<input type="hidden" name="{k}" value="{e(str(v), quote=True)}">'
+        for k, v in (("store", store), ("severity", d.get("severity")))
+        if v is not None
+    )
+    form = (
+        '<form method="get" action="/fleet/alerts"><input type="search" name="q" placeholder="find alert"'
+        f' value="{e(q_text or "", quote=True)}">{hidden}</form>'
+    )
+    clear = ""
+    if q_text:
+        keep = "?" + "&".join(params[:-1]) if params[:-1] else ""
+        clear = f'<p>matching: {e(q_text)} &middot; <a href="/fleet/alerts{e(keep)}">clear search</a></p>'
+    return head + form + clear + breach + f"<p>{fresh}</p>{strip}<h2>active alerts: {d['count']}</h2>{table}"
 
 
 ROLLUP_API = "/api/fleet/summary"
@@ -452,6 +468,17 @@ def filter_q(s: dict[str, Any], q: str | None) -> dict[str, Any]:
     return s | {"stores": rows, "q_filter": q}
 
 
+def filter_alert_q(d: dict[str, Any], q: str | None) -> dict[str, Any]:
+    """The alerts report keeping alerts whose store_id or key contains q (case-insensitive), plus q_filter."""
+    if not q:
+        return d
+    needle = q.casefold()
+    alerts = [
+        a for a in d["alerts"] if any(needle in str(a.get(k, "")).casefold() for k in ("store_id", "key"))
+    ]
+    return d | {"alerts": alerts, "count": len(alerts), "q_filter": q}
+
+
 def q_query(path: str) -> str | None:
     """The ?q= search text, stripped; None when absent or blank."""
     return next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("q", [])), "").strip() or None
@@ -500,6 +527,8 @@ def severity_links(d: dict[str, Any]) -> str:
     """Strip of clickable ?severity= filters (all, critical, warn) with counts, keeping ?store= if active."""
     store = d.get("store")
     base = [] if store is None else ["store=" + quote(str(store), safe="")]
+    if d.get("q_filter"):
+        base.append("q=" + quote(d["q_filter"], safe=""))
     counts = d["severity_counts"]
 
     def link(label: str, n: int, sev: str | None) -> str:
@@ -634,6 +663,7 @@ def make_handler(
                     code = 400
                     d = {"error": "unknown severity", "allowed": list(SEVERITY_FILTERS)}
                 if sev_ok:
+                    d = filter_alert_q(d, q_query(self.path))
                     levels = [SEVERITY.get(str(x.get("key")), "warning") for x in d["alerts"]]
                     counts = {"critical": levels.count("critical"), "warn": levels.count("warning")}
                     d = d | {"severity_counts": counts, "severity_all": len(d["alerts"])}

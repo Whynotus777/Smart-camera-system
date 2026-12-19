@@ -117,6 +117,11 @@ standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in
 Any other or empty severity answers `400`.
 The `/fleet/alerts` page has a severity strip linking `all`, `critical` and `warn` with counts.
 
+The same three routes also accept an optional `?q=` alert search: a case-insensitive substring of the
+alert's store id or key, which combines with `?store=` and `?severity=`. A blank `?q=` shows every alert.
+`/fleet/alerts` has a search box that keeps the active filters, and its CSV, JSON and severity-strip links
+keep `?q=`.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the
