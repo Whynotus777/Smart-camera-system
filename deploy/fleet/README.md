@@ -134,6 +134,12 @@ are applied. Empty, zero, negative or non-integer values answer `400`. `/fleet` 
 (1, 5, 10), keeps `?limit=` in its links, strips and search form, and shows a clear-limit link. Store rows
 carry no per-store heartbeat age, so an age-based stale-store filter is not offered.
 
+`/fleet`, `/api/fleet` and `/fleet/stores.csv` also accept an optional `?offset=` skip: a non-negative
+integer (`0` allowed) that drops that many stores after the filters and `?sort=` and before `?limit=`.
+Empty, negative or non-integer values answer `400`. `/fleet` keeps `?offset=` in its CSV and JSON links
+and search form, while its filter, sort and limit links start again from the first store. When `?limit=`
+is active or the offset is positive, `/fleet` shows prev/next links that step by the limit.
+
 `/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` accept an optional `?severity=` filter,
 `critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
 standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.

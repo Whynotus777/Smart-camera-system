@@ -53,7 +53,10 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
     ma = s.get("min_alerts_filter")
     lim = s.get("limit")
     suffix = html.escape(
-        with_limit(fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), ma), lim),
+        with_offset(
+            with_limit(fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), ma), lim),
+            s.get("offset"),
+        ),
         quote=False,
     )
     rows = []
@@ -105,6 +108,7 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         )
         + ("" if ma is None else f'<input type="hidden" name="min_alerts" value="{ma}">')
         + ("" if lim is None else f'<input type="hidden" name="limit" value="{lim}">')
+        + ("" if not s.get("offset") else f'<input type="hidden" name="offset" value="{s["offset"]}">')
         + "</form>"
         + (
             ""
@@ -144,7 +148,7 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         )
         + f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
-        f"<p>{totals}</p>{state_links(s)}{sort_links(s)}{min_alerts_links(s)}{limit_links(s)}"
+        f"<p>{totals}</p>{state_links(s)}{sort_links(s)}{min_alerts_links(s)}{limit_links(s)}{page_links(s)}"
     )
 
 
@@ -656,6 +660,49 @@ def with_limit(query: str, limit: int | None) -> str:
     return f"{query}&limit={limit}" if query else f"?limit={limit}"
 
 
+def offset_query(path: str) -> tuple[int | None, bool]:
+    """The ?offset= non-negative integer of stores to skip (None if absent) and whether it is valid."""
+    raw = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("offset", [])), None)
+    if raw is None:
+        return None, True
+    return (int(raw), True) if raw.isascii() and raw.isdigit() else (None, False)
+
+
+def apply_offset(s: dict[str, Any], n: int | None) -> dict[str, Any]:
+    """The summary without the first n store rows after filtering and sorting, plus n as offset."""
+    if not n:
+        return s if n is None else s | {"offset": 0}
+    rows = s.get("stores") or []
+    return s | {"stores": rows[n:], "offset": n, "offset_total": len(rows)}
+
+
+def with_offset(query: str, offset: int | None) -> str:
+    """A /fleet query suffix with &offset= appended when a positive ?offset= is active."""
+    if not offset:
+        return query
+    return f"{query}&offset={offset}" if query else f"?offset={offset}"
+
+
+def page_links(s: dict[str, Any]) -> str:
+    """Prev/next links stepping by ?limit= (or back to the start), keeping filters and sort."""
+    off, lim = s.get("offset") or 0, s.get("limit")
+    if not off and lim is None:
+        return ""
+    total = s.get("offset_total", s.get("limit_total", len(s.get("stores") or [])))
+    base = with_limit(
+        fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), s.get("min_alerts_filter")), lim
+    )
+    parts = []
+    if off:
+        prev = max(off - lim, 0) if lim else 0
+        parts.append(f'<a href="/fleet{html.escape(with_offset(base, prev), quote=False)}">prev</a>')
+    if lim and off + lim < total:
+        parts.append(f'<a href="/fleet{html.escape(with_offset(base, off + lim), quote=False)}">next</a>')
+    shown_from = min(off + 1, total) if total else 0
+    span = f"stores {shown_from}-{min(off + len(s.get('stores') or []), total)} of {total}"
+    return f"<p>{span}" + (" &middot; " + " &middot; ".join(parts) if parts else "") + "</p>"
+
+
 def limit_query(path: str) -> tuple[int | None, bool]:
     """The ?limit= positive integer cap on stores shown (None if absent) and whether it is valid."""
     raw = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("limit", [])), None)
@@ -1004,7 +1051,11 @@ def make_handler(
                     code = 400
                     s = {"error": "invalid limit"}
                 elif got is not None and code == 200:
-                    s = apply_limit(s, lim)
+                    s = apply_limit(apply_offset(s, offset_query(self.path)[0]), lim)
+                off_ok = offset_query(self.path)[1]
+                if not off_ok and code == 200:
+                    code = 400
+                    s = {"error": "invalid offset"}
                 ctype, body = "application/json", json.dumps(s)
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
@@ -1014,16 +1065,20 @@ def make_handler(
                 sort, sort_ok = sort_query(self.path)
                 ma, ma_ok = min_alerts_query(self.path)
                 lim, lim_ok = limit_query(self.path)
-                if not ok or not sort_ok or not ma_ok or not lim_ok:
+                off, off_ok = offset_query(self.path)
+                if not ok or not sort_ok or not ma_ok or not lim_ok or not off_ok:
                     msg = "unknown state" if not ok else "unknown sort"
                     msg = msg if not ok or not sort_ok else "invalid min_alerts"
                     msg = msg if not ok or not sort_ok or not ma_ok else "invalid limit"
+                    bad_before = not ok or not sort_ok or not ma_ok or not lim_ok
+                    msg = msg if bad_before else "invalid offset"
                     code, ctype, body = 400, "text/plain; charset=utf-8", msg + "\r\n"
                 else:
                     src = got if state is None or got is None else filter_state(got, state)
                     src = None if src is None else filter_q(src, q_query(self.path))
                     src = None if src is None else filter_min_alerts(src, ma, snap is not None)
                     src = None if src is None else sort_stores(src, sort, snap is not None)
+                    src = None if src is None else apply_offset(src, off)
                     src = None if src is None else apply_limit(src, lim)
                     ctype = "text/csv; charset=utf-8"
                     body = (
@@ -1153,10 +1208,14 @@ def make_handler(
                 elif not limit_query(self.path)[1]:
                     code = 400
                     body = "<p>invalid limit; use a positive integer</p>"
+                elif not offset_query(self.path)[1]:
+                    code = 400
+                    body = "<p>invalid offset; use a non-negative integer</p>"
                 elif code == 200:
                     shown = filter_q(s if state is None else filter_state(s, state), q_query(self.path))
                     shown = filter_min_alerts(shown, min_alerts_query(self.path)[0], snap is not None)
                     shown = sort_stores(shown, sort, snap is not None)
+                    shown = apply_offset(shown, offset_query(self.path)[0])
                     body = page(apply_limit(shown, limit_query(self.path)[0]), cfg.fleet_backlog_warn)
                 else:
                     body = "<p>snapshot unavailable</p>"
