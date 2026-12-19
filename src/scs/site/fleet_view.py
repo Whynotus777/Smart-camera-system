@@ -240,6 +240,7 @@ def store_page(d: dict[str, Any], code: int, link: str) -> str:
     nav = (
         f'<p><a href="/api/fleet/stores/{link}">JSON</a> &middot; '
         f'<a href="/fleet/alerts?store={link}">alerts triage{badge}</a> &middot; '
+        f'<a href="/fleet/stores/{link}/alerts">store alerts</a> &middot; '
         f'<a href="/fleet/stores/{link}/alerts.csv">alerts CSV</a></p>'
     )
     if code == 503:
@@ -469,6 +470,49 @@ def severity_links(d: dict[str, Any]) -> str:
     return "<p>filter by severity: " + " &middot; ".join(items) + "</p>"
 
 
+def store_alerts_html(d: dict[str, Any]) -> str:
+    """One store's alerts triage page: severity strip, alerts table, links to the store, JSON and CSV."""
+    e = html.escape
+    store = str(d["store"])
+    link = quote(store, safe="")
+    sev = d.get("severity")
+    q = "" if sev is None else "?severity=" + sev
+    rows = "".join(
+        f"<tr><td>{e(str(x.get('key')))}</td><td>{e(str(x.get('since')))}</td></tr>" for x in d["alerts"]
+    )
+    table = (
+        f"<table><tr><th>alert</th><th>since</th></tr>{rows}</table>" if rows else "<p>no active alerts</p>"
+    )
+    counts = d["severity_counts"]
+
+    def strip_link(label: str, n: int, level: str | None) -> str:
+        href = f"/fleet/stores/{link}/alerts" + ("" if level is None else "?severity=" + level)
+        return f'<a href="{href}">{label} {n}</a>'
+
+    strip = " &middot; ".join(
+        [strip_link("all", d["severity_all"], None)] + [strip_link(k, counts[k], k) for k in SEVERITY_FILTERS]
+    )
+    breach = ""
+    if d["privacy_breach"]:
+        breach = (
+            '<p style="background:#ffebe9;padding:4px 8px"><b>PRIVACY BREACH</b>: privacy_ok is false</p>'
+        )
+    fresh = f"snapshot age {d['snapshot_age_s']:.0f} s" if d["snapshot_age_s"] is not None else "live scrape"
+    if d["stale"]:
+        fresh += ' <b style="color:#cf222e">STALE: the monitor has not written recently</b>'
+    return (
+        '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
+        "<title>Store alerts</title><style>body{font:14px system-ui;margin:2em}"
+        "table{border-collapse:collapse}"
+        "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
+        f'<p><a href="/fleet/stores/{link}">back to store</a> &middot; <a href="/fleet">fleet</a> &middot; '
+        f'<a href="/api/fleet/stores/{link}/alerts{q}">JSON</a> &middot; '
+        f'<a href="/fleet/stores/{link}/alerts.csv{q}">CSV</a></p>'
+        f"<h1>Alerts: {e(store)}</h1>{breach}<p>{fresh}</p><p>filter by severity: {strip}</p>"
+        f"<h2>active alerts: {d['count']}</h2>{table}"
+    )
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -483,13 +527,15 @@ def make_handler(
             store_alerts_api = path.startswith(STORE_API) and path.endswith("/alerts")
             drill = path.startswith(STORE_API) and not store_alerts_api
             store_csv = path.startswith(STORE_PAGE) and path.endswith("/alerts.csv")
-            html_drill = path.startswith(STORE_PAGE) and not store_csv
+            store_alerts_page = path.startswith(STORE_PAGE) and path.endswith("/alerts")
+            html_drill = path.startswith(STORE_PAGE) and not store_csv and not store_alerts_page
             if (
                 path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics")
                 and not drill
                 and not html_drill
                 and not store_csv
                 and not store_alerts_api
+                and not store_alerts_page
                 and not alerts_api
                 and not alerts_page
                 and not rollup_api
@@ -562,15 +608,22 @@ def make_handler(
             elif drill:
                 code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
                 ctype, body = "application/json", json.dumps(d)
-            elif store_alerts_api or store_csv:
+            elif store_alerts_api or store_csv or store_alerts_page:
                 api = store_alerts_api
-                pre, suf = (STORE_API, "/alerts") if api else (STORE_PAGE, "/alerts.csv")
+                pre = STORE_API if api else STORE_PAGE
+                suf = "/alerts" if api or store_alerts_page else "/alerts.csv"
                 store = unquote(path[len(pre) : -len(suf)])
                 sev, sev_ok = severity_query(self.path)
                 known = {x.store_id for x in cfg.stores} | {
                     r.get("store_id") for r in (got or {}).get("stores") or [] if isinstance(r, dict)
                 }
-                plain = "application/json" if api else "text/plain; charset=utf-8"
+                plain = (
+                    "application/json"
+                    if api
+                    else "text/html; charset=utf-8"
+                    if store_alerts_page
+                    else "text/plain; charset=utf-8"
+                )
                 problem = (
                     (400, "unknown severity")
                     if not sev_ok
@@ -583,13 +636,23 @@ def make_handler(
                 if problem:
                     code = problem[0]
                     ctype = plain
-                    body = json.dumps({"error": problem[1]}) if api else problem[1] + "\n"
+                    if api:
+                        body = json.dumps({"error": problem[1]})
+                    elif store_alerts_page:
+                        body = f"<p>{problem[1]}</p>"
+                    else:
+                        body = problem[1] + "\n"
                 else:
                     code, d = alerts_report(got, snap is not None, store)
+                    levels = [SEVERITY.get(str(x.get("key")), "warning") for x in d["alerts"]]
+                    counts = {"critical": levels.count("critical"), "warn": levels.count("warning")}
+                    d = d | {"severity_counts": counts, "severity_all": len(d["alerts"]), "store": store}
                     if sev is not None:
                         d = filter_severity(d, sev)
                     if api:
-                        ctype, body = "application/json", json.dumps(d | {"store": store})
+                        ctype, body = "application/json", json.dumps(d)
+                    elif store_alerts_page:
+                        ctype, body = "text/html; charset=utf-8", store_alerts_html(d)
                     else:
                         ctype, body = "text/csv; charset=utf-8", alerts_csv(d)
             elif html_drill:

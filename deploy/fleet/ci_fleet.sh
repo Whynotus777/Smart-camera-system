@@ -489,6 +489,13 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d.get("sch
 [[ $(store_alerts_api no-such-store) == "404 unknown store - -" && $(page_code '/api/fleet/stores/mock-store/alerts?severity=') == 400 ]] || die "privacy breach: store alerts JSON 404/400 unexpected"
 [[ $(drill mock-store) == "200 false" ]] || die "privacy breach: /api/fleet/stores/mock-store drilldown broke"
 echo "privacy breach: /api/fleet/stores/mock-store/alerts 200 count 1 privacy (critical same), warn 0, mock-down 0; unknown store 404; empty severity 400; drilldown JSON intact"
+curl -sf http://127.0.0.1:8090/fleet/stores/mock-store | grep -q '<a href="/fleet/stores/mock-store/alerts">store alerts</a>' || die "privacy breach: /fleet/stores/mock-store does not link store alerts"
+for want in '<a href="/fleet/stores/mock-store">back to store</a>' '<a href="/fleet/stores/mock-store/alerts.csv">CSV</a>' '<a href="/fleet/stores/mock-store/alerts?severity=critical">critical 1</a>' '<b>PRIVACY BREACH</b>'; do
+  curl -sf http://127.0.0.1:8090/fleet/stores/mock-store/alerts | grep -qF "$want" || die "privacy breach: /fleet/stores/mock-store/alerts missing $want"
+done
+[[ $(page_code '/fleet/stores/mock-store/alerts?severity=warn') == 200 && $(page_code '/fleet/stores/mock-down/alerts') == 200 ]] || die "privacy breach: store alerts page warn or mock-down not 200"
+[[ $(page_code '/fleet/stores/no-such-store/alerts') == 404 && $(page_code '/fleet/stores/mock-store/alerts?severity=bogus') == 400 ]] || die "privacy breach: store alerts page 404/400 unexpected"
+echo "privacy breach: /fleet/stores/mock-store/alerts 200 strip critical 1, breach banner, CSV link; linked from store page; mock-down 200; unknown store 404; bad severity 400"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/alerts">alerts triage</a>' || die "privacy breach: /fleet does not link to /fleet/alerts"
 [[ $(alerts_page '') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts unexpected: $(alerts_page '')"
 [[ $(alerts_page '?store=mock-store') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts?store=mock-store unexpected: $(alerts_page '?store=mock-store')"

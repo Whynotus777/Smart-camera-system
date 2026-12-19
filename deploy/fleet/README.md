@@ -118,6 +118,11 @@ snapshot is missing.
 scoped to the store, with the same `?severity=` filter. Errors are JSON: `400` unknown or empty severity,
 `404` unknown store, `503` missing snapshot.
 
+`/fleet/stores/<store_id>/alerts` is the HTML alerts triage for one store, linked from
+`/fleet/stores/<store_id>`: a clickable severity strip (`all`, `critical`, `warn` with counts), the store's
+alerts, and links back to the store and to its JSON and CSV alerts (keeping `?severity=`). Same status codes
+as the JSON: `400` bad or empty severity, `404` unknown store, `503` missing snapshot.
+
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.
