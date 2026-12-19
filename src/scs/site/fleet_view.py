@@ -282,7 +282,10 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
     """The alerts triage page as HTML from the alerts API body; every store id and alert field is escaped."""
     e = html.escape
     store = d.get("store")
-    suffix = "" if store is None else "?store=" + quote(str(store), safe="")
+    params = ([] if store is None else ["store=" + quote(str(store), safe="")]) + (
+        [] if "severity" not in d else ["severity=" + d["severity"]]
+    )
+    suffix = "?" + "&".join(params) if params else ""
     head = (
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
         "<title>Fleet alerts</title><style>body{font:14px system-ui;margin:2em}"
@@ -294,6 +297,8 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         + ("" if store is None else f": {e(str(store))}")
         + "</h1>"
     )
+    if code == 400:
+        return head + "<p>unknown severity; use critical or warn</p>"
     if code == 503:
         return head + "<p>snapshot unavailable</p>"
     breach = ""
@@ -431,6 +436,22 @@ def state_links(s: dict[str, Any]) -> str:
     return f"<p>filter by state: {items}</p>"
 
 
+SEVERITY_FILTERS = {"critical": "critical", "warn": "warning"}
+
+
+def filter_severity(d: dict[str, Any], severity: str) -> dict[str, Any]:
+    """The alerts report with only ?severity= alerts (critical or warn), recounted, plus severity."""
+    level = SEVERITY_FILTERS[severity]
+    alerts = [a for a in d["alerts"] if SEVERITY.get(str(a.get("key")), "warning") == level]
+    return d | {"alerts": alerts, "count": len(alerts), "severity": severity}
+
+
+def severity_query(path: str) -> tuple[str | None, bool]:
+    """The ?severity= value (None if absent) and whether it is critical or warn."""
+    sev = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("severity", [])), None)
+    return sev, sev is None or sev in SEVERITY_FILTERS
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -498,8 +519,16 @@ def make_handler(
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 store = next(iter(query.get("store", [])), None)
                 code, d = alerts_report(got, snap is not None, store)
+                sev, sev_ok = severity_query(self.path)
+                if not sev_ok:
+                    code = 400
+                    d = {"error": "unknown severity", "allowed": list(SEVERITY_FILTERS)}
+                elif sev is not None:
+                    d = filter_severity(d, sev)
                 if alerts_api:
                     ctype, body = "application/json", json.dumps(d)
+                elif not sev_ok:
+                    ctype, body = "text/plain; charset=utf-8", "unknown severity\n"
                 elif alerts_csv_req:
                     ctype = "text/csv; charset=utf-8"
                     body = alerts_csv(d) if code == 200 else "snapshot unavailable\r\n"

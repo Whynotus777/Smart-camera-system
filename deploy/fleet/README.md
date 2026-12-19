@@ -103,6 +103,11 @@ When filtered, `/fleet` keeps the filter in its stores CSV and JSON links. Any o
 `400`.
 The `/fleet` summary strip links each state filter with its store count.
 
+`/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` accept an optional `?severity=` filter,
+`critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
+standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.
+Any other or empty severity answers `400`.
+
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.

@@ -188,6 +188,16 @@ stores_csv() {  # stores_csv: prints "<code> <csv body with | for CRLF>" from /f
   code=$(curl -s -o "$W/stores.csv" -w '%{http_code}' http://127.0.0.1:8090/fleet/stores.csv)
   echo "$code $(tr -d '\r' < "$W/stores.csv" | paste -sd '|')"
 }
+sev_count() {  # sev_count PATH: prints "<code> <alert count>" for /api/fleet/alerts or data rows for /fleet/alerts.csv
+  local code
+  code=$(curl -s -o "$W/sev.out" -w '%{http_code}' "http://127.0.0.1:8090$1")
+  echo "$code $(python3 -c 'import csv,json,sys
+t=open(sys.argv[1]).read()
+try:
+    print(json.loads(t).get("count", "-"))
+except ValueError:
+    print(max(len(list(csv.reader(t.splitlines())))-1, 0))' "$W/sev.out")"
+}
 state_ids() {  # state_ids PATH: prints "<code> <store ids>" for /api/fleet or /fleet/stores.csv with a ?state= filter
   local code
   code=$(curl -s -o "$W/state.out" -w '%{http_code}' "http://127.0.0.1:8090$1")
@@ -444,6 +454,11 @@ echo "privacy breach: ?state=breach -> mock-store on /api/fleet and /fleet/store
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet?state=breach">breach 1</a>' || die "privacy breach: /fleet summary strip missing the breach 1 filter link"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet?state=ok">ok 2</a>' || die "privacy breach: /fleet summary strip missing the ok 2 filter link"
 echo "privacy breach: /fleet summary strip links breach 1 and ok 2 to the state filters"
+[[ $(sev_count '/api/fleet/alerts?severity=critical') == "200 1" && $(sev_count '/fleet/alerts.csv?severity=critical') == "200 1" ]] || die "privacy breach: ?severity=critical unexpected: $(sev_count '/api/fleet/alerts?severity=critical')"
+[[ $(sev_count '/api/fleet/alerts?severity=warn') == "200 0" && $(sev_count '/api/fleet/alerts?store=mock-down&severity=critical') == "200 0" ]] || die "privacy breach: ?severity=warn or store+severity unexpected"
+curl -sf 'http://127.0.0.1:8090/fleet/alerts?severity=critical' | grep -q '<a href="/fleet/alerts.csv?severity=critical">CSV</a>' || die "privacy breach: /fleet/alerts?severity=critical CSV link lost the filter"
+[[ $(page_code '/fleet/alerts?severity=bogus') == 400 && $(sev_count '/api/fleet/alerts?severity=') == "400 -" && $(page_code '/fleet/alerts.csv?severity=bogus') == 400 ]] || die "privacy breach: unknown or empty ?severity= is not 400"
+echo "privacy breach: ?severity=critical -> 1 alert on API and CSV; warn 0; ?store=mock-down&severity=critical 0; CSV link keeps filter; unknown/empty severity 400"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/alerts">alerts triage</a>' || die "privacy breach: /fleet does not link to /fleet/alerts"
 [[ $(alerts_page '') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts unexpected: $(alerts_page '')"
 [[ $(alerts_page '?store=mock-store') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts?store=mock-store unexpected: $(alerts_page '?store=mock-store')"
