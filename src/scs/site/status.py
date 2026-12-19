@@ -12,6 +12,7 @@ the eviction threshold) in one place; upload and disk problems lose no footage, 
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import shutil
@@ -27,6 +28,7 @@ from scs.site import camconfig, metrics, watchdog
 from scs.site import clock as clocks
 from scs.site.config import StoreConfig
 from scs.site.eventlog import EventLog
+from scs.site.fleet_view import etag_matches
 from scs.site.hwdetect import read_state as read_detector
 from scs.site.hwvideo import read_state
 from scs.site.quarantine import stats as quarantine_stats
@@ -269,7 +271,14 @@ def make_handler(
     cfg: StoreConfig, clock: clocks.Poller | None = None, camconf: clocks.Poller | None = None
 ) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
+        head_only = False
+
+        def do_HEAD(self) -> None:  # noqa: N802 (http.server API)
+            self.head_only = True
+            self.do_GET()
+
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
+            self.head_only = self.command == "HEAD" and self.head_only
             path = self.path.split("?", 1)[0]
             if path not in ("/", "/api/status", "/healthz", "/metrics"):
                 self.send_error(404)
@@ -290,11 +299,32 @@ def make_handler(
             elif path == "/":
                 ctype, body = "text/html; charset=utf-8", render(s)
             data = body.encode()
+            etag = '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
+            if etag_matches(self.headers.get("If-None-Match"), etag):
+                code, data = 304, b""
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", etag)
             self.end_headers()
-            self.wfile.write(data)
+            if not self.head_only:
+                self.wfile.write(data)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802 (http.server API)
+            """OPTIONS answers 204 with the methods the status server implements."""
+            self.send_response(204)
+            self.send_header("Allow", "GET, HEAD, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _not_allowed(self) -> None:
+            self.send_response(405)
+            self.send_header("Allow", "GET, HEAD, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_POST = do_PUT = do_DELETE = do_PATCH = _not_allowed
 
         def end_headers(self) -> None:
             """Every response carries nosniff, X-Frame-Options: DENY and Referrer-Policy: no-referrer."""
