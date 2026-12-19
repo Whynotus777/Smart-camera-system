@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from scs.site.fleet_view import privacy_breach
+from scs.site.fleet_view import SEVERITY, STATE_FILTERS, privacy_breach, state_matches
 from scs.site.metrics import CONTENT_TYPE, _esc
 
 __all__ = ["CONTENT_TYPE", "render"]
@@ -32,6 +32,13 @@ DOWN = ("unreachable", "older", "unknown")
 
 def num(v: Any) -> float | None:
     return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+
+def breakdown(name: str, label: str, help_: str, counts: dict[str, int]) -> list[str]:
+    """One labelled gauge with a sample per fixed label value, zeros included, so scrapes never see a gap."""
+    return [f"# HELP {name} {help_}", f"# TYPE {name} gauge"] + [
+        f'{name}{{{label}="{k}"}} {v}' for k, v in counts.items()
+    ]
 
 
 def render(got: dict[str, Any] | None, snapshot_mode: bool = True) -> str:
@@ -67,6 +74,16 @@ def render(got: dict[str, Any] | None, snapshot_mode: bool = True) -> str:
     for name, help_ in FLEET:
         if fleet[name] is not None:
             lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge", f"{name} {fleet[name]:g}"]
+    lines += breakdown(
+        "scs_fleet_stores_by_state",
+        "state",
+        "Stores in each /fleet ?state= group (groups can overlap).",
+        {f: sum(state_matches(r, f) for r in rows) for f in STATE_FILTERS},
+    )
+    sev = dict.fromkeys(("critical", "warning", "notice"), 0)
+    for a in alerts:
+        sev[SEVERITY.get(str(a.get("key")), "warning")] += 1
+    lines += breakdown("scs_fleet_alerts_by_severity", "severity", "Active monitor alerts by severity.", sev)
     for name, help_ in STORE:
         if out[name]:
             lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge", *out[name]]

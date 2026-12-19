@@ -295,6 +295,8 @@ echo "fresh: /fleet links /fleet/stores/mock-store, drilldown page 200 clean"
 metrics_breach 1 0 fresh
 [[ $(metric scs_fleet_snapshot_stale) == 0 && $(metric scs_fleet_stores_total) == 2 && $(metric scs_fleet_stores_up) == 2 ]] || die "fresh: /metrics snapshot or store gauges unexpected"
 echo "/metrics: 200 Prometheus text, mock-store privacy_ok 1, breach count 0, 2 stores up, fresh"
+[[ $(metric 'scs_fleet_stores_by_state{state="ok"}') == 2 && $(metric 'scs_fleet_alerts_by_severity{severity="warning"}') == 0 ]] || die "fresh: /metrics state or severity breakdown unexpected"
+echo "/metrics: stores_by_state ok 2, alerts_by_severity warning 0"
 
 
 check() {  # check LABEL STALE: /api/fleet stale flag and the /fleet stale warning, plus the fresh mock-store row
@@ -431,6 +433,8 @@ echo "privacy breach: fleet-preflight --fail-on-alerts exit 1 (human and --json)
 metrics_breach 0 1 "privacy breach"
 [[ $(metric 'scs_store_privacy_ok{store="mock-down"}') == 1 ]] || die "privacy breach: /metrics mock-down privacy_ok is not 1"
 echo "privacy breach: /metrics scs_store_privacy_ok mock-store 0, mock-down 1, scs_fleet_privacy_breach_count 1"
+[[ $(metric 'scs_fleet_alerts_by_severity{severity="critical"}') == 1 && $(metric 'scs_fleet_stores_by_state{state="breach"}') == 1 ]] || die "privacy breach: /metrics severity or state breakdown unexpected"
+echo "privacy breach: /metrics alerts_by_severity critical 1, stores_by_state breach 1"
 [[ $(drill mock-store) == "200 false" && $(drill mock-down) == "200 true" ]] || die "privacy breach: drilldown mock-store $(drill mock-store), mock-down $(drill mock-down)"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d["schema"]=="scs.fleet_store/1" and d["store_id"]=="mock-down" and d["up"] is True and d["snapshot_present"] is True and d["stale"] is False))' "$W/drill.json" || die "privacy breach: drilldown mock-down JSON unexpected"
 [[ $(drill no-such-store) == "404 null" ]] || die "privacy breach: drilldown no-such-store is not 404"
@@ -516,6 +520,8 @@ curl -sf http://127.0.0.1:8090/fleet | grep -q 'privacy breach:</b>' && die "pri
 echo "privacy recovery: privacy_breach [] on /healthz and /api/fleet, banner gone, fleet-status exit 0, --fail-on-alerts exit 0"
 metrics_breach 1 0 "privacy recovery"
 echo "privacy recovery: /metrics scs_store_privacy_ok mock-store 1, scs_fleet_privacy_breach_count 0"
+[[ $(metric 'scs_fleet_alerts_by_severity{severity="critical"}') == 0 && $(metric 'scs_fleet_stores_by_state{state="breach"}') == 0 ]] || die "privacy recovery: /metrics severity or state breakdown not cleared"
+echo "privacy recovery: /metrics alerts_by_severity critical 0, stores_by_state breach 0"
 [[ $(drill mock-store) == "200 true" && $(drill no-such-store) == "404 null" ]] || die "privacy recovery: drilldown mock-store $(drill mock-store)"
 echo "privacy recovery: /api/fleet/stores/mock-store 200 privacy_ok true, no-such-store 404"
 [[ $(store_page mock-store) == "200 clean" && $(store_page no-such-store) == "404 clean" ]] || die "privacy recovery: drilldown page mock-store $(store_page mock-store)"

@@ -70,6 +70,10 @@ a breach never changes the status code, so the container healthcheck does not re
 `scs_store_active_alerts`). It always answers `200`; a missing or stale snapshot shows as `scs_fleet_snapshot_present 0`
 or `scs_fleet_snapshot_stale 1`, and unknown per-store values are left out.
 
+It also serves `scs_fleet_stores_by_state` (label `state`: `ok`, `degraded`, `offline`, `breach`, the same
+groups as `/fleet?state=`) and `scs_fleet_alerts_by_severity` (label `severity`: `critical`, `warning`,
+`notice`), each with a sample per label value, zeros included, so a missing snapshot reports zeros.
+
 `/api/fleet/stores/<store_id>` returns `scs.fleet_store/1` JSON for one configured store (the id is URL-decoded):
 its state, `up`, `privacy_ok`, queue figures, active alerts and snapshot freshness. It answers `404` JSON for an
 unknown store and `503` JSON when the snapshot is missing.

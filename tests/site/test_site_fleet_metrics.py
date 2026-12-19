@@ -209,3 +209,37 @@ def test_grafana_dashboard_is_valid_url_free_and_matches_emitted_metrics(view, t
     for e in exprs:
         named = set(re.findall(r"\bscs_\w+", e))
         assert named and named <= emitted, (e, named - emitted)
+
+
+def test_state_and_severity_breakdowns(view, tmp_path):
+    snap = write_rows(
+        tmp_path, [FS.row("a", health()), FS.row("b", None), FS.row("c", health(privacy=False))]
+    )
+    body = json.loads(snap.read_text())
+    body["alerts"] = [
+        {"store_id": "b", "key": "unreachable", "since": 1.0},
+        {"store_id": "c", "key": "privacy", "since": 1.0},
+        {"store_id": "a", "key": "queue-cap", "since": 1.0},
+        {"store_id": "a", "key": "upload", "since": 1.0},
+    ]
+    snap.write_text(json.dumps(body))
+    text = metrics(view({"a": health()}, snap=snap)[0])[2]
+    check_format(text)
+    m = samples(text)
+    assert m['scs_fleet_stores_by_state{state="offline"}'] == 1
+    assert m['scs_fleet_stores_by_state{state="breach"}'] == 1
+    assert m['scs_fleet_alerts_by_severity{severity="critical"}'] == 2
+    assert m['scs_fleet_alerts_by_severity{severity="warning"}'] == 1
+    assert m['scs_fleet_alerts_by_severity{severity="notice"}'] == 1
+    assert (
+        sum(m[f'scs_fleet_alerts_by_severity{{severity="{k}"}}'] for k in ("critical", "warning", "notice"))
+        == m["scs_fleet_active_alerts"]
+    )
+
+
+def test_breakdowns_report_zeros_when_snapshot_missing(view, tmp_path):
+    m = samples(metrics(view({"a": health()}, snap=tmp_path / "missing.json")[0])[2])
+    for f in ("ok", "degraded", "offline", "breach"):
+        assert m[f'scs_fleet_stores_by_state{{state="{f}"}}'] == 0
+    for k in ("critical", "warning", "notice"):
+        assert m[f'scs_fleet_alerts_by_severity{{severity="{k}"}}'] == 0
