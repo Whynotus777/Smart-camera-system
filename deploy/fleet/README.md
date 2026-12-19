@@ -205,6 +205,11 @@ send `X-Total-Count` (the filtered count before paging), `X-Offset` and `X-Has-M
 `X-Limit` when `?limit=` is set. Error responses send none of them, so CSV consumers see the total and any
 truncation without a separate JSON request.
 
+When `?limit=` is set, those same six endpoints also send a relative RFC 8288 `Link` header: `rel="next"` when
+more rows follow the page, and `rel="prev"` when the offset is positive (stepping back by the limit, clamped at
+0). The links keep the request path and every other query parameter, and carry no scheme or host. No `Link` is
+sent without `?limit=`, when neither applies, or on error responses.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the

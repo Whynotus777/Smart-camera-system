@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlsplit
 
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
@@ -682,12 +682,29 @@ def page_meta(d: dict[str, Any], key: str) -> dict[str, Any]:
     return d | meta
 
 
-def page_headers(d: dict[str, Any], key: str) -> list[tuple[str, str]]:
+def page_headers(d: dict[str, Any], key: str, path: str) -> list[tuple[str, str]]:
     """Pagination headers (X-Total-Count, X-Offset, X-Has-More, X-Limit when limited) for a paged body."""
     m = page_meta(d, key)
     out = [("X-Total-Count", str(m["total"])), ("X-Offset", str(m["offset"]))]
     out.append(("X-Has-More", "true" if m["has_more"] else "false"))
-    return out if m["limit"] is None else out + [("X-Limit", str(m["limit"]))]
+    if m["limit"] is not None:
+        out.append(("X-Limit", str(m["limit"])))
+    lim, off = m["limit"], m["offset"]
+    if lim is None:
+        return out
+    links = []
+    if off > 0:
+        links.append(f'<{page_link(path, max(off - lim, 0))}>; rel="prev"')
+    if m["has_more"]:
+        links.append(f'<{page_link(path, off + lim)}>; rel="next"')
+    return out + ([("Link", ", ".join(links))] if links else [])
+
+
+def page_link(path: str, offset: int) -> str:
+    """The request path and query with every parameter kept and offset replaced by the given offset."""
+    parts = urlsplit(path)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "offset"]
+    return f"{parts.path}?{urlencode(query + [('offset', str(offset))], quote_via=quote)}"
 
 
 def apply_offset(s: dict[str, Any], n: int | None) -> dict[str, Any]:
@@ -1113,7 +1130,7 @@ def make_handler(
                     s = {"error": "invalid offset"}
                 if code == 200:
                     s = page_meta(s, "stores")
-                    extra = page_headers(s, "stores")
+                    extra = page_headers(s, "stores", self.path)
                 ctype, body = "application/json", json.dumps(s)
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
@@ -1143,7 +1160,7 @@ def make_handler(
                         stores_csv(src, snap is not None) if src is not None else "snapshot unavailable\r\n"
                     )
                     if src is not None:
-                        extra = page_headers(src, "stores")
+                        extra = page_headers(src, "stores", self.path)
             elif alerts_api or alerts_page or alerts_csv_req:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 store = next(iter(query.get("store", [])), None)
@@ -1185,14 +1202,14 @@ def make_handler(
                 if alerts_api:
                     if code == 200:
                         d = page_meta(d, "alerts")
-                        extra = page_headers(d, "alerts")
+                        extra = page_headers(d, "alerts", self.path)
                     ctype, body = "application/json", json.dumps(d)
                 elif not sev_ok:
                     ctype, body = "text/plain; charset=utf-8", d["error"] + "\n"
                 elif alerts_csv_req:
                     ctype = "text/csv; charset=utf-8"
                     body = alerts_csv(d) if code == 200 else "snapshot unavailable\r\n"
-                    extra = page_headers(d, "alerts") if code == 200 else []
+                    extra = page_headers(d, "alerts", self.path) if code == 200 else []
                 else:
                     ctype, body = "text/html; charset=utf-8", alerts_page_html(d, code)
             elif drill:
@@ -1255,12 +1272,12 @@ def make_handler(
                     d = cap_alerts(skip_alerts(d, offset_query(self.path)[0]), limit_query(self.path)[0])
                     if api:
                         ctype, body = "application/json", json.dumps(page_meta(d, "alerts"))
-                        extra = page_headers(d, "alerts")
+                        extra = page_headers(d, "alerts", self.path)
                     elif store_alerts_page:
                         ctype, body = "text/html; charset=utf-8", store_alerts_html(d)
                     else:
                         ctype, body = "text/csv; charset=utf-8", alerts_csv(d)
-                        extra = page_headers(d, "alerts")
+                        extra = page_headers(d, "alerts", self.path)
             elif html_drill:
                 store = unquote(path[len(STORE_PAGE) :])
                 code, d = store_detail(got, snap is not None, cfg, store)
