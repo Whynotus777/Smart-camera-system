@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlspli
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
 from scs.site.http_cache import etag_matches, fleet_etag_basis, fleet_html_etag_basis, fleet_probe_etag_basis
-from scs.site.sec_headers import send_security_headers
+from scs.site.sec_headers import send_default_no_store, send_security_headers
 
 COLOURS = {"ok": "#1a7f37", "warn": "#9a6700", "critical": "#cf222e", "unreachable": "#cf222e"}
 
@@ -1411,6 +1411,7 @@ def make_handler(
         def end_headers(self) -> None:
             """Every response carries X-Content-Type-Options: nosniff so browsers never MIME-sniff it."""
             send_security_headers(self)
+            send_default_no_store(self)
             super().end_headers()
 
         def log_message(self, *_: Any) -> None:

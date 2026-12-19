@@ -38,7 +38,7 @@ from scs.app.labels import export_labels
 from scs.app.roles import clip_dir, db_path, log, role_lock
 from scs.app.store import DECISIONS, ReviewConflict, Store
 from scs.site.http_cache import etag_matches
-from scs.site.sec_headers import send_security_headers
+from scs.site.sec_headers import send_default_no_store, send_security_headers
 
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
 CLIP_RE = re.compile(r"^/clips/([0-9a-f]{32})\.mp4$")
@@ -139,6 +139,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def end_headers(self) -> None:
             """Every response carries nosniff, X-Frame-Options: DENY and Referrer-Policy: no-referrer."""
             send_security_headers(self)
+            send_default_no_store(self)
             super().end_headers()
 
         def _send(

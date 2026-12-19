@@ -35,7 +35,7 @@ from scs.site.hwvideo import read_state
 from scs.site.quarantine import stats as quarantine_stats
 from scs.site.recorder import newest_age
 from scs.site.retention import LEDGER
-from scs.site.sec_headers import send_security_headers
+from scs.site.sec_headers import send_default_no_store, send_security_headers
 from scs.site.standby import read_state as read_standby
 
 STALE_S = 30.0  # a camera whose newest segment or decoded frame is older than this is down
@@ -348,6 +348,7 @@ def make_handler(
         def end_headers(self) -> None:
             """Every response carries nosniff, X-Frame-Options: DENY and Referrer-Policy: no-referrer."""
             send_security_headers(self)
+            send_default_no_store(self)
             super().end_headers()
 
         def log_message(self, *_: Any) -> None:
