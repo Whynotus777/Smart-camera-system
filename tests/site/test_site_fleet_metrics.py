@@ -243,3 +243,25 @@ def test_breakdowns_report_zeros_when_snapshot_missing(view, tmp_path):
         assert m[f'scs_fleet_stores_by_state{{state="{f}"}}'] == 0
     for k in ("critical", "warning", "notice"):
         assert m[f'scs_fleet_alerts_by_severity{{severity="{k}"}}'] == 0
+
+
+def test_alerts_by_key_counts_known_keys_with_zeros(view, tmp_path):
+    snap = write_rows(tmp_path, [FS.row("a", health()), FS.row("b", health())])
+    body = json.loads(snap.read_text())
+    body["alerts"] = [
+        {"store_id": "a", "key": "disk", "since": 1.0},
+        {"store_id": "b", "key": "disk", "since": 1.0},
+        {"store_id": "b", "key": "upload", "since": 1.0},
+    ]
+    snap.write_text(json.dumps(body))
+    text = metrics(view({"a": health()}, snap=snap)[0])[2]
+    check_format(text)
+    m = samples(text)
+    assert m['scs_fleet_alerts_by_key{key="disk"}'] == 2 and m['scs_fleet_alerts_by_key{key="upload"}'] == 1
+    assert (
+        m['scs_fleet_alerts_by_key{key="privacy"}'] == 0 and m['scs_fleet_alerts_by_key{key="standby"}'] == 0
+    )
+    by_key = [v for k, v in m.items() if k.startswith("scs_fleet_alerts_by_key{")]
+    assert sum(by_key) == m["scs_fleet_active_alerts"] == 3
+    m = samples(metrics(view({"a": health()}, snap=tmp_path / "missing.json")[0])[2])
+    assert m['scs_fleet_alerts_by_key{key="disk"}'] == 0

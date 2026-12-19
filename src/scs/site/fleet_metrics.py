@@ -8,6 +8,8 @@ from typing import Any
 from scs.site.fleet_view import SEVERITY, STATE_FILTERS, privacy_breach, state_matches
 from scs.site.metrics import CONTENT_TYPE, _esc
 
+ALERT_KEYS = tuple(SEVERITY)
+
 __all__ = ["CONTENT_TYPE", "render"]
 
 FLEET = (
@@ -84,6 +86,15 @@ def render(got: dict[str, Any] | None, snapshot_mode: bool = True) -> str:
     for a in alerts:
         sev[SEVERITY.get(str(a.get("key")), "warning")] += 1
     lines += breakdown("scs_fleet_alerts_by_severity", "severity", "Active monitor alerts by severity.", sev)
+    by_key = dict.fromkeys(ALERT_KEYS, 0)
+    for a in alerts:
+        k = str(a.get("key"))
+        by_key[k] = by_key.get(k, 0) + 1
+    lines += [
+        "# HELP scs_fleet_alerts_by_key Active monitor alerts by alert key.",
+        "# TYPE scs_fleet_alerts_by_key gauge",
+    ]
+    lines += [f'scs_fleet_alerts_by_key{{key="{_esc(k)}"}} {by_key[k]}' for k in sorted(by_key)]
     for name, help_ in STORE:
         if out[name]:
             lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge", *out[name]]

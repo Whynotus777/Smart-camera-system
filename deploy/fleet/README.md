@@ -74,6 +74,11 @@ It also serves `scs_fleet_stores_by_state` (label `state`: `ok`, `degraded`, `of
 groups as `/fleet?state=`) and `scs_fleet_alerts_by_severity` (label `severity`: `critical`, `warning`,
 `notice`), each with a sample per label value, zeros included, so a missing snapshot reports zeros.
 
+It also serves `scs_fleet_alerts_by_key` (label `key`: `privacy`, `unreachable`, `disk`, `queue-cap`,
+`queue-backlog`, `fleet-backlog`, `upload`, `evicted`, `standby`, plus any other key seen), zeros included,
+so operators can graph or page on one failure mode. The existing `scs_fleet_privacy_breach_count` already
+counts stores currently reporting a privacy breach.
+
 `/api/fleet/stores/<store_id>` returns `scs.fleet_store/1` JSON for one configured store (the id is URL-decoded):
 its state, `up`, `privacy_ok`, queue figures, active alerts and snapshot freshness. It answers `404` JSON for an
 unknown store and `503` JSON when the snapshot is missing.
