@@ -147,6 +147,9 @@ The per-store alerts routes `/fleet/stores/<store_id>/alerts`, `/api/fleet/store
 `/fleet/stores/<store_id>/alerts.csv` also accept optional `?q=` (case-insensitive substring of the alert key)
 and `?sort=` (`severity`, `oldest` or `newest`), which combine with `?severity=`. The page has a search box and a
 sort strip, and its links keep the active filters. Any other or empty sort answers `400`.
+They also accept an optional `?key=` filter that keeps only alerts whose key equals the value exactly
+(case-sensitive), combining with `?severity=`, `?q=` and `?sort=`. An unmatched key returns no alerts, and an
+empty `?key=` answers `400`. The page keeps `?key=` in its links and search form and shows a clear-key link.
 
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or

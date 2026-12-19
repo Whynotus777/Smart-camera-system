@@ -660,7 +660,7 @@ def alert_sort_links(
     base = [] if store is None else ["store=" + quote(str(store), safe="")]
     base += [] if "severity" not in d else ["severity=" + d["severity"]]
     base += [] if not d.get("q_filter") else ["q=" + quote(d["q_filter"], safe="")]
-    base += key_param(d) if path == "/fleet/alerts" else []
+    base += key_param(d)
     items = []
     for o in sorts:
         href = html.escape(path + "?" + "&".join(base + ["sort=" + o]))
@@ -697,6 +697,7 @@ def store_alerts_html(d: dict[str, Any]) -> str:
     params = (
         ([] if "severity" not in d else ["severity=" + d["severity"]])
         + ([] if not q_text else ["q=" + quote(q_text, safe="")])
+        + key_param(d)
         + ([] if "sort" not in d else ["sort=" + d["sort"]])
     )
     q = e("?" + "&".join(params)) if params else ""
@@ -727,8 +728,8 @@ def store_alerts_html(d: dict[str, Any]) -> str:
     if d["stale"]:
         fresh += ' <b style="color:#cf222e">STALE: the monitor has not written recently</b>'
     hidden = "".join(
-        f'<input type="hidden" name="{k}" value="{e(str(d[k]), quote=True)}">'
-        for k in ("severity", "sort")
+        f'<input type="hidden" name="{"key" if k == "key_filter" else k}" value="{e(str(d[k]), quote=True)}">'
+        for k in ("severity", "key_filter", "sort")
         if k in d
     )
     form = (
@@ -741,6 +742,12 @@ def store_alerts_html(d: dict[str, Any]) -> str:
         clear = (
             f"<p>matching: {e(q_text)} &middot; "
             f'<a href="{e(base + ("?" + "&".join(kept_q) if kept_q else ""))}">clear search</a></p>'
+        )
+    if "key_filter" in d:
+        kept_key = [x for x in params if not x.startswith("key=")]
+        clear += (
+            f"<p>key: {e(d['key_filter'])} &middot; "
+            f'<a href="{e(base + ("?" + "&".join(kept_key) if kept_key else ""))}">clear key</a></p>'
         )
     return (
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
@@ -882,6 +889,7 @@ def make_handler(
                 sev, sev_ok = severity_query(self.path)
                 a_sort, a_sort_ok = alert_sort_query(self.path)
                 a_sort_ok = a_sort_ok and a_sort != "store_id"
+                key, key_ok = key_query(self.path)
                 known = {x.store_id for x in cfg.stores} | {
                     r.get("store_id") for r in (got or {}).get("stores") or [] if isinstance(r, dict)
                 }
@@ -897,6 +905,8 @@ def make_handler(
                     if not sev_ok
                     else (400, "unknown sort")
                     if not a_sort_ok
+                    else (400, "empty key")
+                    if not key_ok
                     else (503, "snapshot unavailable")
                     if got is None
                     else (404, "unknown store")
@@ -914,7 +924,7 @@ def make_handler(
                         body = problem[1] + "\n"
                 else:
                     code, d = alerts_report(got, snap is not None, store)
-                    d = filter_alert_q(d, q_query(self.path), ("key",))
+                    d = filter_key(filter_alert_q(d, q_query(self.path), ("key",)), key)
                     levels = [SEVERITY.get(str(x.get("key")), "warning") for x in d["alerts"]]
                     counts = {"critical": levels.count("critical"), "warn": levels.count("warning")}
                     d = d | {"severity_counts": counts, "severity_all": len(d["alerts"]), "store": store}
