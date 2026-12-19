@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlspli
 
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
-from scs.site.http_cache import etag_matches, fleet_etag_basis, fleet_html_etag_basis
+from scs.site.http_cache import etag_matches, fleet_etag_basis, fleet_html_etag_basis, fleet_probe_etag_basis
 from scs.site.sec_headers import send_security_headers
 
 COLOURS = {"ok": "#1a7f37", "warn": "#9a6700", "critical": "#cf222e", "unreachable": "#cf222e"}
@@ -1349,8 +1349,10 @@ def make_handler(
                 if etag_matches(self.headers.get("If-None-Match"), etag):
                     code, data, self.head_only = 304, b"", True
             html_etag = None
-            if not extra and code == 200 and ctype.startswith("text/html"):
-                html_etag = '"' + hashlib.sha256(fleet_html_etag_basis(body)).hexdigest()[:16] + '"'
+            probe = path in ("/healthz", "/metrics") and code in (200, 503)
+            if probe or (not extra and code == 200 and ctype.startswith("text/html")):
+                basis = fleet_probe_etag_basis(body, path) if probe else fleet_html_etag_basis(body)
+                html_etag = '"' + hashlib.sha256(basis).hexdigest()[:16] + '"'
                 if etag_matches(self.headers.get("If-None-Match"), html_etag):
                     code, data, self.head_only = 304, b"", True
             self.send_response(code)

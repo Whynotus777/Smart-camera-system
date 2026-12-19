@@ -37,3 +37,20 @@ SNAPSHOT_AGE = re.compile(r"snapshot age \d+ s")
 def fleet_html_etag_basis(body: str) -> bytes:
     """Bytes a fleet HTML ETag hashes: the page with its \"snapshot age N s\" text neutralized."""
     return SNAPSHOT_AGE.sub("snapshot age N s", body).encode()
+
+
+AGE_GAUGE = re.compile(r"^scs_fleet_snapshot_age_seconds ")
+
+
+def fleet_probe_etag_basis(body: str, path: str) -> bytes:
+    """Bytes a fleet /healthz or /metrics ETag hashes: the body without its growing snapshot age."""
+    if path == "/metrics":
+        return "\n".join(line for line in body.split("\n") if not AGE_GAUGE.match(line)).encode()
+    try:
+        obj: Any = json.loads(body)
+    except ValueError:
+        return body.encode()
+    if isinstance(obj, dict):
+        obj = {k: v for k, v in obj.items() if k != "age_s"}
+        return json.dumps(obj, sort_keys=True).encode()
+    return body.encode()
