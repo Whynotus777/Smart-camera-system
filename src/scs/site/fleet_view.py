@@ -4,7 +4,9 @@ GET /api/fleet returns it as JSON and GET /healthz reports snapshot freshness, o
 from __future__ import annotations
 
 import calendar
+import csv
 import html
+import io
 import json
 import threading
 import time
@@ -276,7 +278,8 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         "table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
         '<p><a href="/fleet">back to fleet</a> &middot; '
-        f'<a href="/api/fleet/alerts{e(suffix)}">JSON</a></p><h1>Fleet alerts'
+        f'<a href="/api/fleet/alerts{e(suffix)}">JSON</a> &middot; '
+        f'<a href="/fleet/alerts.csv{e(suffix)}">CSV</a></p><h1>Fleet alerts'
         + ("" if store is None else f": {e(str(store))}")
         + "</h1>"
     )
@@ -345,6 +348,25 @@ def rollup(got: dict[str, Any] | None, snapshot_mode: bool) -> tuple[int, dict[s
     return (200 if got is not None else 503), body
 
 
+ALERTS_CSV = "/fleet/alerts.csv"
+
+
+def csv_cell(value: Any) -> str:
+    """CSV cell text; a leading =, +, - or @ gets a ' prefix so spreadsheets never run it as a formula."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def alerts_csv(d: dict[str, Any]) -> str:
+    """Active alerts from the alerts report as RFC-4180 CSV (store_id, key, since), formula-neutralized."""
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\r\n")
+    w.writerow(["store_id", "key", "since"])
+    for a in d["alerts"]:
+        w.writerow([csv_cell(a.get(k)) for k in ("store_id", "key", "since")])
+    return out.getvalue()
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -354,6 +376,7 @@ def make_handler(
             alerts_api = path == ALERTS_API
             alerts_page = path == ALERTS_PAGE
             rollup_api = path == ROLLUP_API
+            alerts_csv_req = path == ALERTS_CSV
             drill = path.startswith(STORE_API)
             html_drill = path.startswith(STORE_PAGE)
             if (
@@ -363,6 +386,7 @@ def make_handler(
                 and not alerts_api
                 and not alerts_page
                 and not rollup_api
+                and not alerts_csv_req
             ):
                 self.send_error(404)
                 return
@@ -388,12 +412,15 @@ def make_handler(
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
                 ctype, body = "application/json", json.dumps(d)
-            elif alerts_api or alerts_page:
+            elif alerts_api or alerts_page or alerts_csv_req:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 store = next(iter(query.get("store", [])), None)
                 code, d = alerts_report(got, snap is not None, store)
                 if alerts_api:
                     ctype, body = "application/json", json.dumps(d)
+                elif alerts_csv_req:
+                    ctype = "text/csv; charset=utf-8"
+                    body = alerts_csv(d) if code == 200 else "snapshot unavailable\r\n"
                 else:
                     ctype, body = "text/html; charset=utf-8", alerts_page_html(d, code)
             elif drill:
