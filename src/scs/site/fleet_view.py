@@ -295,7 +295,7 @@ def make_handler(
                 ctype, body = "application/json", json.dumps(s)
             elif alerts_api:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                code, d = alerts_report(got, snap is not None, (query.get("store") or [None])[0])
+                code, d = alerts_report(got, snap is not None, next(iter(query.get("store", [])), None))
                 ctype, body = "application/json", json.dumps(d)
             elif drill:
                 code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
