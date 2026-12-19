@@ -127,7 +127,7 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             if ma is None
             else (
                 f"<p>showing stores with at least {ma} active alerts &middot; "
-                "<a href=\"/fleet"
+                '<a href="/fleet'
                 + esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), None, lim)
                 + '">'
                 "clear min alerts</a></p>"
@@ -339,6 +339,7 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         + ([] if not q_text else ["q=" + quote(q_text, safe="")])
         + key_param(d)
         + ([] if "sort" not in d else ["sort=" + d["sort"]])
+        + limit_param(d)
     )
     suffix = "?" + "&".join(params) if params else ""
     head = (
@@ -359,6 +360,8 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
             if msg == "unknown sort"
             else "<p>unknown severity; use critical or warn</p>"
             if msg == "unknown severity"
+            else "<p>invalid limit; use a positive integer</p>"
+            if msg == "invalid limit"
             else "<p>empty key</p>"
         )
     if code == 503:
@@ -389,6 +392,7 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
             ("severity", d.get("severity")),
             ("key", d.get("key_filter")),
             ("sort", d.get("sort")),
+            ("limit", d.get("limit")),
         )
         if v is not None
     )
@@ -402,6 +406,15 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         keep = "?" + "&".join(kept) if kept else ""
         clear = f'<p>matching: {e(q_text)} &middot; <a href="/fleet/alerts{e(keep)}">clear search</a></p>'
     sorts = alert_sort_links(d) if code == 200 else ""
+    if code == 200:
+        sorts += alert_limit_links(d, params)
+    if "limit" in d and code == 200:
+        kept_lim = [x for x in params if not x.startswith("limit=")]
+        clear += (
+            f"<p>showing at most {d['limit']} alerts of {d['limit_total']} &middot; "
+            f'<a href="/fleet/alerts{html.escape("?" + "&".join(kept_lim) if kept_lim else "")}">'
+            "clear limit</a></p>"
+        )
     if "key_filter" in d:
         kept_key = [x for x in params if not x.startswith("key=")]
         clear += (
@@ -716,7 +729,7 @@ def filter_min_alerts(s: dict[str, Any], n: int | None, snapshot_mode: bool) -> 
 def min_alerts_links(s: dict[str, Any]) -> str:
     """Strip of clickable ?min_alerts= triage thresholds, keeping the active ?state=, ?q= and ?sort=."""
     items = " &middot; ".join(
-        "<a href=\"/fleet"
+        '<a href="/fleet'
         + esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), n, s.get("limit"))
         + '">'
         + (f"<b>{n}+</b>" if s.get("min_alerts_filter") == n else f"{n}+")
@@ -730,7 +743,7 @@ def state_links(s: dict[str, Any]) -> str:
     """Summary strip of clickable ?state= filters, each with its store count over the rows shown."""
     rows = [r for r in s.get("stores") or [] if isinstance(r, dict)]
     items = " &middot; ".join(
-        "<a href=\"/fleet"
+        '<a href="/fleet'
         + esc_query(f, s.get("q_filter"), s.get("sort"), s.get("min_alerts_filter"), s.get("limit"))
         + '">'
         f"{f} {sum(state_matches(r, f) for r in rows)}</a>"
@@ -758,6 +771,33 @@ def severity_query(path: str) -> tuple[str | None, bool]:
 STORE_ALERT_SORTS = ("severity", "oldest", "newest")
 
 
+def limit_param(d: dict[str, Any]) -> list[str]:
+    """The limit=<n> query part when a ?limit= cap is active, else nothing."""
+    return [] if "limit" not in d else [f"limit={d['limit']}"]
+
+
+def alert_limit_links(d: dict[str, Any], params: list[str]) -> str:
+    """Strip of clickable ?limit= caps for /fleet/alerts, keeping the other active filters and sort."""
+    base = [x for x in params if not x.startswith("limit=")]
+    items = []
+    for n in (1, 5, 10):
+        href = html.escape("/fleet/alerts?" + "&".join(base + [f"limit={n}"]))
+        items.append(f'<a href="{href}">{f"<b>{n}</b>" if d.get("limit") == n else n}</a>')
+    return "<p>limit: " + " &middot; ".join(items) + "</p>"
+
+
+def cap_alerts(d: dict[str, Any], n: int | None) -> dict[str, Any]:
+    """The alerts body with only the first n alerts after filtering and sorting, plus n as limit."""
+    if n is None:
+        return d
+    return d | {
+        "alerts": d["alerts"][:n],
+        "count": min(n, len(d["alerts"])),
+        "limit": n,
+        "limit_total": len(d["alerts"]),
+    }
+
+
 def key_param(d: dict[str, Any]) -> list[str]:
     """The key=<key> query part when a ?key= filter is active, else nothing."""
     return [] if "key_filter" not in d else ["key=" + quote(str(d["key_filter"]), safe="")]
@@ -772,6 +812,7 @@ def alert_sort_links(
     base += [] if "severity" not in d else ["severity=" + d["severity"]]
     base += [] if not d.get("q_filter") else ["q=" + quote(d["q_filter"], safe="")]
     base += key_param(d)
+    base += limit_param(d) if path == "/fleet/alerts" else []
     items = []
     for o in sorts:
         href = html.escape(path + "?" + "&".join(base + ["sort=" + o]))
@@ -788,6 +829,7 @@ def severity_links(d: dict[str, Any]) -> str:
     base += key_param(d)
     if "sort" in d:
         base.append("sort=" + d["sort"])
+    base += limit_param(d)
     counts = d["severity_counts"]
 
     def link(label: str, n: int, sev: str | None) -> str:
@@ -998,6 +1040,13 @@ def make_handler(
                     d = filter_severity(d, sev)
                 if sev_ok:
                     d = sort_alerts(d, a_sort)
+                lim, lim_ok = limit_query(self.path)
+                if not lim_ok and sev_ok:
+                    sev_ok = False
+                    code = 400
+                    d = {"error": "invalid limit"}
+                elif sev_ok and code == 200:
+                    d = cap_alerts(d, lim)
                 if alerts_api:
                     ctype, body = "application/json", json.dumps(d)
                 elif not sev_ok:

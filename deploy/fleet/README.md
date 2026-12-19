@@ -155,6 +155,12 @@ only alerts whose key equals the value exactly (case-sensitive). It combines wit
 `?q=` and `?sort=`, and an unknown key returns no alerts. `/fleet/alerts` keeps `?key=` in its links and search
 form and shows a clear-key link. An empty `?key=` answers `400`.
 
+These three routes also accept an optional `?limit=` cap: a positive integer that keeps only the first
+that many alerts after the `?store=`, `?severity=`, `?key=` and `?q=` filters and `?sort=` are applied.
+The severity strip counts are taken before this cap, so they still describe every matching alert.
+Empty, zero, negative or non-integer values answer `400`. `/fleet/alerts` has a limit strip (1, 5, 10),
+keeps `?limit=` in its links, strips and search form, and shows a clear-limit link.
+
 The per-store alerts routes `/fleet/stores/<store_id>/alerts`, `/api/fleet/stores/<store_id>/alerts` and
 `/fleet/stores/<store_id>/alerts.csv` also accept optional `?q=` (case-insensitive substring of the alert key)
 and `?sort=` (`severity`, `oldest` or `newest`), which combine with `?severity=`. The page has a search box and a
