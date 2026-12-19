@@ -211,6 +211,10 @@ more rows follow the page, and `rel="prev"` when the offset is positive (steppin
 `offset=((total - 1) // limit) * limit`) when the total is positive and `offset + limit < total`). The links keep the request path and every other query parameter, and carry no scheme or host. No `Link` is
 sent without `?limit=`, when no rel applies, or on error responses.
 
+HEAD is supported on those same six paginated CSV and JSON endpoints. It returns the same status and the same
+headers as GET, including Content-Length and the pagination and Link headers, with an empty body. HEAD on other
+paths stays unsupported (501).
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the

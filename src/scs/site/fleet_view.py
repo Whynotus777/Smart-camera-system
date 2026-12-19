@@ -1056,6 +1056,26 @@ def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
+        head_only = False
+
+        def do_HEAD(self) -> None:  # noqa: N802 (http.server API)
+            """HEAD on the six paginated CSV and JSON endpoints: the GET status and headers, no body."""
+            path = self.path.split("?", 1)[0]
+            store_alerts = path.startswith(STORE_API) and path.endswith("/alerts")
+            store_csv = path.startswith(STORE_PAGE) and path.endswith("/alerts.csv")
+            if (
+                path not in ("/api/fleet", ALERTS_API, ALERTS_CSV, STORES_CSV)
+                and not store_alerts
+                and not store_csv
+            ):
+                self.send_error(501, "Unsupported method ('HEAD')")
+                return
+            self.head_only = True
+            try:
+                self.do_GET()
+            finally:
+                self.head_only = False
+
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
             extra: list[tuple[str, str]] = []
@@ -1320,7 +1340,8 @@ def make_handler(
             for name, value in extra:
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(data)
+            if not self.head_only:
+                self.wfile.write(data)
 
         def log_message(self, *_: Any) -> None:
             pass
