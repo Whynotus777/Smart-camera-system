@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
 import shutil
 import threading
 import time
@@ -267,6 +268,23 @@ def render(s: dict[str, Any]) -> str:
     )
 
 
+VOLATILE_KEYS = frozenset(
+    {"ts", "checked_ts", "last_ok_ts", "age_s", "live_snapshot_age_s", "recording_age_s", "oldest_open_age_s"}
+)
+ELAPSED = re.compile(r"\b\d+ s\b")
+
+
+def semantic(v: Any) -> Any:
+    """Status value without request-time fields (ts, ages) or elapsed-second counts in alert text."""
+    if isinstance(v, dict):
+        return {k: semantic(x) for k, x in v.items() if k not in VOLATILE_KEYS}
+    if isinstance(v, list):
+        return [semantic(x) for x in v]
+    if isinstance(v, str):
+        return ELAPSED.sub("N s", v)
+    return v
+
+
 def make_handler(
     cfg: StoreConfig, clock: clocks.Poller | None = None, camconf: clocks.Poller | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -299,7 +317,8 @@ def make_handler(
             elif path == "/":
                 ctype, body = "text/html; charset=utf-8", render(s)
             data = body.encode()
-            etag = '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
+            basis = json.dumps([path, code, semantic(s)], sort_keys=True, default=str).encode()
+            etag = '"' + hashlib.sha256(basis).hexdigest()[:16] + '"'
             if etag_matches(self.headers.get("If-None-Match"), etag):
                 code, data = 304, b""
             self.send_response(code)
