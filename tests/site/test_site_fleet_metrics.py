@@ -1,6 +1,7 @@
 """Tests the fleet dashboard GET /metrics: Prometheus 0.0.4 text with fleet and per-store gauges, escaped
 store labels, missing and stale snapshots, and privacy breach then recovery values."""
 
+import json
 import math
 import urllib.request
 from pathlib import Path
@@ -172,3 +173,39 @@ def test_every_metric_named_in_alert_rules_is_emitted_by_metrics(view, tmp_path)
     for r in rules():
         named = set(re.findall(r"\bscs_\w+", r["expr"]))
         assert named and named <= emitted, (r["alert"], named - emitted)
+
+
+DASHBOARD = Path(__file__).resolve().parents[2] / "deploy/fleet/grafana-dashboard.json"
+
+
+def test_grafana_dashboard_is_valid_url_free_and_matches_emitted_metrics(view, tmp_path):
+    import re
+
+    text = DASHBOARD.read_text()
+    dash = json.loads(text)
+    assert "http://" not in text.lower() and "https://" not in text.lower()
+    assert dash["title"] and dash["schemaVersion"] >= 1 and isinstance(dash["panels"], list)
+    ids = [p["id"] for p in dash["panels"]]
+    assert len(ids) == len(set(ids))
+    titles = " | ".join(p["title"] for p in dash["panels"])
+    for want in (
+        "Stores Up",
+        "Stores Total",
+        "Privacy Breach",
+        "Snapshot Age",
+        "Stale",
+        "Active Alerts",
+        "Per-Store Up and Privacy OK",
+        "Queue Cap Share",
+        "Oldest Open Age",
+        "Per-Store Active Alerts",
+    ):
+        assert want in titles, want
+    exprs = [t["expr"] for p in dash["panels"] for t in p.get("targets", [])]
+    assert all(p.get("targets") for p in dash["panels"]) and all(isinstance(e, str) and e for e in exprs)
+    rows = [FS.row("a", health()), FS.row("b", health(privacy=False))]
+    rendered = metrics(view({"a": health()}, snap=write_rows(tmp_path, rows))[0])[2]
+    emitted = set(re.findall(r"^(scs_\w+)", rendered, re.M))
+    for e in exprs:
+        named = set(re.findall(r"\bscs_\w+", e))
+        assert named and named <= emitted, (e, named - emitted)

@@ -11,7 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
@@ -146,6 +146,33 @@ def freshness(s: dict[str, Any]) -> str:
     return f"<p>snapshot age {s['snapshot_age_s']:.0f} s{warn}</p>"
 
 
+ALERTS_API = "/api/fleet/alerts"
+ALERTS_SCHEMA = "scs.fleet_alerts/1"
+
+
+def alerts_report(
+    got: dict[str, Any] | None, snapshot_mode: bool, store: str | None
+) -> tuple[int, dict[str, Any]]:
+    """Flat active alerts across stores, optionally one store, with breaches and freshness."""
+    alerts = (got or {}).get("alerts") if snapshot_mode else None
+    alerts = [a for a in alerts or [] if isinstance(a, dict)]
+    breach = privacy_breach(got)
+    if store is not None:
+        alerts = [a for a in alerts if a.get("store_id") == store]
+        breach = [b for b in breach if b == store]
+    body = {
+        "schema": ALERTS_SCHEMA,
+        "snapshot_present": got is not None,
+        "at": (got or {}).get("at"),
+        "snapshot_age_s": got.get("snapshot_age_s") if snapshot_mode and got is not None else None,
+        "stale": got is None or (snapshot_mode and bool(got.get("stale"))),
+        "privacy_breach": breach,
+        "count": len(alerts),
+        "alerts": alerts,
+    }
+    return (200 if got is not None else 503), body | ({"store": store} if store is not None else {})
+
+
 STORE_PAGE = "/fleet/stores/"
 STORE_API = "/api/fleet/stores/"
 STORE_SCHEMA = "scs.fleet_store/1"
@@ -236,12 +263,14 @@ def make_handler(
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
+            alerts_api = path == ALERTS_API
             drill = path.startswith(STORE_API)
             html_drill = path.startswith(STORE_PAGE)
             if (
                 path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics")
                 and not drill
                 and not html_drill
+                and not alerts_api
             ):
                 self.send_error(404)
                 return
@@ -264,6 +293,10 @@ def make_handler(
                 if got is not None:
                     s = s | {"privacy_breach": privacy_breach(got)}
                 ctype, body = "application/json", json.dumps(s)
+            elif alerts_api:
+                query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                code, d = alerts_report(got, snap is not None, (query.get("store") or [None])[0])
+                ctype, body = "application/json", json.dumps(d)
             elif drill:
                 code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
                 ctype, body = "application/json", json.dumps(d)

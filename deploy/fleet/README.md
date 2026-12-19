@@ -82,3 +82,11 @@ store alerts. Unit tests check that every metric a rule names is emitted by `/me
 `up`, privacy (with a red breach banner when `privacy_ok` is false), queue figures, active alerts and snapshot
 freshness, plus links back to `/fleet` and to the JSON drilldown. It answers `404` for an unknown store and
 `503` when the snapshot is missing, like the JSON endpoint.
+
+`/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
+`count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
+one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.
+
+`grafana-dashboard.json` is a Grafana dashboard over the `/metrics` gauges: stores up and total, privacy breach
+count, snapshot age, stale and present, active alerts, and per-store up, privacy, queue and alert panels. Unit
+tests check that every metric a panel queries is emitted by `/metrics`.
