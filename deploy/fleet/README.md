@@ -122,6 +122,12 @@ state), `alerts` (most active alerts first) or `age` (oldest open labelling cand
 to store id, and it combines with `?state=` and `?q=`. `/fleet` has a sort strip that keeps the active
 filters, and its links keep `?sort=`. Any other or empty value answers `400`.
 
+`/fleet`, `/api/fleet` and `/fleet/stores.csv` also accept an optional `?min_alerts=` store triage filter:
+a non-negative integer that keeps only stores with at least that many active monitor alerts. It combines
+with `?state=`, `?q=` and `?sort=`, and a valid value that matches no store returns an empty list. Empty,
+negative or non-integer values answer `400`. `/fleet` has a min-alerts strip, keeps `?min_alerts=` in its
+links and search form, and shows a clear-min-alerts link.
+
 `/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` accept an optional `?severity=` filter,
 `critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
 standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.

@@ -50,7 +50,10 @@ def snapshot(path: Path, stale_after_s: float, now: float | None = None) -> dict
 
 def page(s: dict[str, Any], limit: int | None = 100) -> str:
     """The operator table as HTML; rows are tinted for warn, critical, privacy breach or unreachable."""
-    suffix = html.escape(fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort")), quote=False)
+    ma = s.get("min_alerts_filter")
+    suffix = html.escape(
+        fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), ma), quote=False
+    )
     rows = []
     for r in s["stores"]:
         bad = r["privacy_ok"] is False
@@ -98,12 +101,13 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             if "sort" not in s
             else f'<input type="hidden" name="sort" value="{html.escape(s["sort"], quote=True)}">'
         )
+        + ("" if ma is None else f'<input type="hidden" name="min_alerts" value="{ma}">')
         + "</form>"
         + (
             ""
             if "q_filter" not in s
             else f"<p>matching: {html.escape(s['q_filter'])} &middot; "
-            f'<a href="/fleet{esc_query(s.get("state_filter"), None, s.get("sort"))}">'
+            f'<a href="/fleet{esc_query(s.get("state_filter"), None, s.get("sort"), ma)}">'
             "clear search</a></p>"
         )
         + (
@@ -111,13 +115,22 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             if "state_filter" not in s
             else (
                 f"<p>showing state: {html.escape(s['state_filter'])} &middot; "
-                f'<a href="/fleet{esc_query(None, s.get("q_filter"), s.get("sort"))}">'
+                f'<a href="/fleet{esc_query(None, s.get("q_filter"), s.get("sort"), ma)}">'
                 "all stores</a></p>"
+            )
+        )
+        + (
+            ""
+            if ma is None
+            else (
+                f"<p>showing stores with at least {ma} active alerts &middot; "
+                f'<a href="/fleet{esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"))}">'
+                "clear min alerts</a></p>"
             )
         )
         + f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
-        f"<p>{totals}</p>{state_links(s)}{sort_links(s)}"
+        f"<p>{totals}</p>{state_links(s)}{sort_links(s)}{min_alerts_links(s)}"
     )
 
 
@@ -588,15 +601,20 @@ def sort_stores(s: dict[str, Any], sort: str | None, snapshot_mode: bool) -> dic
     return s | {"stores": sorted(rows, key=key), "sort": sort}
 
 
-def esc_query(state: str | None, q: str | None, sort: str | None = None) -> str:
+def esc_query(
+    state: str | None, q: str | None, sort: str | None = None, min_alerts: int | None = None
+) -> str:
     """fleet_query escaped for use inside an HTML href."""
-    return html.escape(fleet_query(state, q, sort), quote=False)
+    return html.escape(fleet_query(state, q, sort, min_alerts), quote=False)
 
 
-def fleet_query(state: str | None, q: str | None, sort: str | None = None) -> str:
-    """The ?state=&q=&sort= suffix keeping active filters and sort on /fleet, JSON and CSV links."""
+def fleet_query(
+    state: str | None, q: str | None, sort: str | None = None, min_alerts: int | None = None
+) -> str:
+    """The ?state=&q=&sort=&min_alerts= suffix keeping active filters and sort."""
     pairs = ([("state", state)] if state else []) + ([("q", q)] if q else [])
     pairs += [("sort", sort)] if sort else []
+    pairs += [("min_alerts", str(min_alerts))] if min_alerts is not None else []
     return "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in pairs) if pairs else ""
 
 
@@ -609,7 +627,8 @@ def state_query(path: str) -> tuple[str | None, bool]:
 def sort_links(s: dict[str, Any]) -> str:
     """Strip of clickable ?sort= orders, keeping the active ?state= and ?q= filters."""
     items = " &middot; ".join(
-        f'<a href="/fleet{esc_query(s.get("state_filter"), s.get("q_filter"), o)}">'
+        f'<a href="/fleet'
+        f'{esc_query(s.get("state_filter"), s.get("q_filter"), o, s.get("min_alerts_filter"))}">'
         + (f"<b>{o}</b>" if s.get("sort") == o else o)
         + "</a>"
         for o in SORTS
@@ -617,11 +636,44 @@ def sort_links(s: dict[str, Any]) -> str:
     return f"<p>sort by: {items}</p>"
 
 
+def min_alerts_query(path: str) -> tuple[int | None, bool]:
+    """The ?min_alerts= non-negative integer (None if absent) and whether it is valid."""
+    raw = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("min_alerts", [])), None)
+    if raw is None:
+        return None, True
+    return (int(raw), True) if raw.isascii() and raw.isdigit() else (None, False)
+
+
+def filter_min_alerts(s: dict[str, Any], n: int | None, snapshot_mode: bool) -> dict[str, Any]:
+    """The summary with only stores having at least n active monitor alerts, plus n as min_alerts_filter."""
+    if n is None:
+        return s
+    alerts = s.get("alerts") if snapshot_mode else None
+    alerts = [a for a in alerts or [] if isinstance(a, dict)]
+    rows = [
+        r
+        for r in s.get("stores") or []
+        if isinstance(r, dict) and sum(a.get("store_id") == r.get("store_id") for a in alerts) >= n
+    ]
+    return s | {"stores": rows, "min_alerts_filter": n}
+
+
+def min_alerts_links(s: dict[str, Any]) -> str:
+    """Strip of clickable ?min_alerts= triage thresholds, keeping the active ?state=, ?q= and ?sort=."""
+    items = " &middot; ".join(
+        f'<a href="/fleet{esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), n)}">'
+        + (f"<b>{n}+</b>" if s.get("min_alerts_filter") == n else f"{n}+")
+        + "</a>"
+        for n in (1, 2, 3)
+    )
+    return f"<p>min alerts: {items}</p>"
+
+
 def state_links(s: dict[str, Any]) -> str:
     """Summary strip of clickable ?state= filters, each with its store count over the rows shown."""
     rows = [r for r in s.get("stores") or [] if isinstance(r, dict)]
     items = " &middot; ".join(
-        f'<a href="/fleet{html.escape(fleet_query(f, s.get("q_filter"), s.get("sort")), quote=False)}">'
+        f'<a href="/fleet{esc_query(f, s.get("q_filter"), s.get("sort"), s.get("min_alerts_filter"))}">'
         f"{f} {sum(state_matches(r, f) for r in rows)}</a>"
         for f in STATE_FILTERS
     )
@@ -816,6 +868,9 @@ def make_handler(
                         s = filter_state(s, state)
                     s = filter_q(s, q_query(self.path))
                 sort, sort_ok = sort_query(self.path)
+                ma, ma_ok = min_alerts_query(self.path)
+                if got is not None:
+                    s = filter_min_alerts(s, ma if ma_ok else None, snap is not None)
                 if got is not None and ok and sort_ok:
                     s = sort_stores(s, sort, snap is not None)
                 if not ok:
@@ -824,6 +879,9 @@ def make_handler(
                 elif not sort_ok:
                     code = 400
                     s = {"error": "unknown sort", "allowed": list(SORTS)}
+                elif not ma_ok:
+                    code = 400
+                    s = {"error": "invalid min_alerts"}
                 ctype, body = "application/json", json.dumps(s)
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
@@ -831,12 +889,15 @@ def make_handler(
             elif stores_csv_req:
                 state, ok = state_query(self.path)
                 sort, sort_ok = sort_query(self.path)
-                if not ok or not sort_ok:
+                ma, ma_ok = min_alerts_query(self.path)
+                if not ok or not sort_ok or not ma_ok:
                     msg = "unknown state" if not ok else "unknown sort"
+                    msg = msg if not ok or not sort_ok else "invalid min_alerts"
                     code, ctype, body = 400, "text/plain; charset=utf-8", msg + "\r\n"
                 else:
                     src = got if state is None or got is None else filter_state(got, state)
                     src = None if src is None else filter_q(src, q_query(self.path))
+                    src = None if src is None else filter_min_alerts(src, ma, snap is not None)
                     src = None if src is None else sort_stores(src, sort, snap is not None)
                     ctype = "text/csv; charset=utf-8"
                     body = (
@@ -950,8 +1011,12 @@ def make_handler(
                 elif not sort_ok:
                     code = 400
                     body = "<p>unknown sort; use store_id, state, alerts or age</p>"
+                elif not min_alerts_query(self.path)[1]:
+                    code = 400
+                    body = "<p>invalid min_alerts; use a non-negative integer</p>"
                 elif code == 200:
                     shown = filter_q(s if state is None else filter_state(s, state), q_query(self.path))
+                    shown = filter_min_alerts(shown, min_alerts_query(self.path)[0], snap is not None)
                     body = page(sort_stores(shown, sort, snap is not None), cfg.fleet_backlog_warn)
                 else:
                     body = "<p>snapshot unavailable</p>"
