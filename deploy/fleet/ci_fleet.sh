@@ -501,6 +501,13 @@ alert_sorted() { curl -s "http://127.0.0.1:8090/api/fleet/alerts$1" | python3 -c
 curl -sf 'http://127.0.0.1:8090/fleet/alerts?sort=oldest' | grep -q '<a href="/fleet/alerts.csv?sort=oldest">CSV</a>' || die "privacy breach: /fleet/alerts?sort=oldest CSV link does not keep sort"
 curl -sf 'http://127.0.0.1:8090/fleet/alerts?sort=oldest' | grep -q 'sort by: ' || die "privacy breach: /fleet/alerts?sort=oldest missing the sort strip"
 echo "privacy breach: alerts ?sort= severity/newest keep the privacy alert and echo sort; CSV sorted; sort strip and CSV link keep sort; unknown/empty sort 400"
+store_alert_qs() { curl -s "http://127.0.0.1:8090/api/fleet/stores/mock-store/alerts$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("count"), d.get("q_filter"), d.get("sort"))'; }
+[[ $(store_alert_qs '?q=PRIV') == "1 PRIV None" && $(store_alert_qs '?q=nomatch') == "0 nomatch None" && $(store_alert_qs '?sort=newest') == "1 None newest" ]] || die "privacy breach: /api/fleet/stores/mock-store/alerts ?q=/?sort= unexpected: $(store_alert_qs '?q=PRIV')"
+[[ $(curl -s 'http://127.0.0.1:8090/fleet/stores/mock-store/alerts.csv?q=priv&sort=oldest' | grep -c privacy) == 1 && $(curl -s 'http://127.0.0.1:8090/fleet/stores/mock-store/alerts.csv?q=nomatch' | grep -c privacy) == 0 ]] || die "privacy breach: /fleet/stores/mock-store/alerts.csv ?q= unexpected"
+[[ $(page_code '/fleet/stores/mock-store/alerts?sort=bogus') == 400 && $(page_code '/api/fleet/stores/mock-store/alerts?sort=') == 400 && $(page_code '/fleet/stores/mock-store/alerts.csv?sort=store_id') == 400 ]] || die "privacy breach: unknown or empty per-store alerts ?sort= is not 400"
+curl -sf 'http://127.0.0.1:8090/fleet/stores/mock-store/alerts?q=priv&sort=oldest' | grep -q '<a href="/fleet/stores/mock-store/alerts.csv?q=priv&amp;sort=oldest">CSV</a>' || die "privacy breach: per-store alerts page CSV link does not keep q and sort"
+curl -sf 'http://127.0.0.1:8090/fleet/stores/mock-store/alerts?q=priv' | grep -q 'action="/fleet/stores/mock-store/alerts"' || die "privacy breach: per-store alerts page missing the search box"
+echo "privacy breach: per-store alerts ?q= matches key and ?sort= works on JSON, CSV and page; links keep both; search box present; unknown/empty sort 400"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet?state=breach">breach 1</a>' || die "privacy breach: /fleet summary strip missing the breach 1 filter link"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet?state=ok">ok 2</a>' || die "privacy breach: /fleet summary strip missing the ok 2 filter link"
 echo "privacy breach: /fleet summary strip links breach 1 and ok 2 to the state filters"
