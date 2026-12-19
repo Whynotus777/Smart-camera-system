@@ -1,9 +1,10 @@
 """Shared HTTP cache validators: If-None-Match matching (RFC 9110 weak comparison, lists and *) and the
-ETag basis for fleet JSON with the volatile snapshot age removed, so unchanged state keeps its ETag."""
+ETag basis for fleet JSON/HTML with the volatile snapshot age removed, so unchanged state keeps its ETag."""
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 
@@ -28,3 +29,11 @@ def fleet_etag_basis(body: str, ctype: str) -> bytes:
             obj = {k: v for k, v in obj.items() if k != "snapshot_age_s"}
             return json.dumps(obj, sort_keys=True).encode()
     return body.encode()
+
+
+SNAPSHOT_AGE = re.compile(r"snapshot age \d+ s")
+
+
+def fleet_html_etag_basis(body: str) -> bytes:
+    """Bytes a fleet HTML ETag hashes: the page with its \"snapshot age N s\" text neutralized."""
+    return SNAPSHOT_AGE.sub("snapshot age N s", body).encode()
