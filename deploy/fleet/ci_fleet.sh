@@ -459,6 +459,11 @@ echo "privacy breach: /fleet summary strip links breach 1 and ok 2 to the state 
 curl -sf 'http://127.0.0.1:8090/fleet/alerts?severity=critical' | grep -q '<a href="/fleet/alerts.csv?severity=critical">CSV</a>' || die "privacy breach: /fleet/alerts?severity=critical CSV link lost the filter"
 [[ $(page_code '/fleet/alerts?severity=bogus') == 400 && $(sev_count '/api/fleet/alerts?severity=') == "400 -" && $(page_code '/fleet/alerts.csv?severity=bogus') == 400 ]] || die "privacy breach: unknown or empty ?severity= is not 400"
 echo "privacy breach: ?severity=critical -> 1 alert on API and CSV; warn 0; ?store=mock-down&severity=critical 0; CSV link keeps filter; unknown/empty severity 400"
+for want in '<a href="/fleet/alerts">all 1</a>' '<a href="/fleet/alerts?severity=critical">critical 1</a>' '<a href="/fleet/alerts?severity=warn">warn 0</a>'; do
+  curl -sf http://127.0.0.1:8090/fleet/alerts | grep -qF "$want" || die "privacy breach: /fleet/alerts severity strip missing $want"
+done
+curl -sf 'http://127.0.0.1:8090/fleet/alerts?store=mock-store' | grep -qF '<a href="/fleet/alerts?store=mock-store&amp;severity=critical">critical 1</a>' || die "privacy breach: /fleet/alerts?store=mock-store severity strip lost the store filter"
+echo "privacy breach: /fleet/alerts severity strip links all 1, critical 1, warn 0, keeping ?store=mock-store"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/alerts">alerts triage</a>' || die "privacy breach: /fleet does not link to /fleet/alerts"
 [[ $(alerts_page '') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts unexpected: $(alerts_page '')"
 [[ $(alerts_page '?store=mock-store') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts?store=mock-store unexpected: $(alerts_page '?store=mock-store')"

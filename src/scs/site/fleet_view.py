@@ -319,7 +319,8 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
             for a in d["alerts"]
         )
         table = f"<table><tr><th>store</th><th>alert</th><th>since</th></tr>{rows}</table>"
-    return head + breach + f"<p>{fresh}</p><h2>active alerts: {d['count']}</h2>{table}"
+    strip = severity_links(d) if "severity_counts" in d else ""
+    return head + breach + f"<p>{fresh}</p>{strip}<h2>active alerts: {d['count']}</h2>{table}"
 
 
 ROLLUP_API = "/api/fleet/summary"
@@ -452,6 +453,21 @@ def severity_query(path: str) -> tuple[str | None, bool]:
     return sev, sev is None or sev in SEVERITY_FILTERS
 
 
+def severity_links(d: dict[str, Any]) -> str:
+    """Strip of clickable ?severity= filters (all, critical, warn) with counts, keeping ?store= if active."""
+    store = d.get("store")
+    base = [] if store is None else ["store=" + quote(str(store), safe="")]
+    counts = d["severity_counts"]
+
+    def link(label: str, n: int, sev: str | None) -> str:
+        q = "&".join(base + ([] if sev is None else ["severity=" + sev]))
+        return f'<a href="/fleet/alerts{html.escape("?" + q if q else "")}">{label} {n}</a>'
+
+    items = [link("all", d["severity_all"], None)]
+    items += [link(sev, counts[sev], sev) for sev in SEVERITY_FILTERS]
+    return "<p>filter by severity: " + " &middot; ".join(items) + "</p>"
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -523,7 +539,11 @@ def make_handler(
                 if not sev_ok:
                     code = 400
                     d = {"error": "unknown severity", "allowed": list(SEVERITY_FILTERS)}
-                elif sev is not None:
+                if sev_ok:
+                    levels = [SEVERITY.get(str(x.get("key")), "warning") for x in d["alerts"]]
+                    counts = {"critical": levels.count("critical"), "warn": levels.count("warning")}
+                    d = d | {"severity_counts": counts, "severity_all": len(d["alerts"])}
+                if sev is not None and sev_ok:
                     d = filter_severity(d, sev)
                 if alerts_api:
                     ctype, body = "application/json", json.dumps(d)

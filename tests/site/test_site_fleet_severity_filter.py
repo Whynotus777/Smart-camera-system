@@ -78,3 +78,17 @@ def test_unknown_or_empty_severity_is_400(view, tmp_path):
         code, body = get(base + "/fleet/alerts" + q)
         assert code == 400 and "<b>" not in body.replace("<body", "") and "unknown severity" in body
         assert get(base + "/fleet/alerts.csv" + q)[0] == 400
+
+
+def test_alerts_page_severity_strip_links_with_counts_and_keeps_store(view, tmp_path):
+    base = setup(view, tmp_path)
+    code, body = get(base + "/fleet/alerts")
+    assert code == 200 and "filter by severity:" in body
+    assert '<a href="/fleet/alerts">all 4</a>' in body
+    assert '<a href="/fleet/alerts?severity=critical">critical 2</a>' in body
+    assert '<a href="/fleet/alerts?severity=warn">warn 1</a>' in body
+    body = get(base + "/fleet/alerts?store=a&severity=warn")[1]
+    assert '<a href="/fleet/alerts?store=a">all 2</a>' in body
+    assert '<a href="/fleet/alerts?store=a&amp;severity=critical">critical 1</a>' in body
+    assert '<a href="/fleet/alerts?store=a&amp;severity=warn">warn 1</a>' in body
+    assert "filter by severity:" not in get(base + "/fleet/alerts?severity=bogus")[1]

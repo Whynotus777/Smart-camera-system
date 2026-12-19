@@ -107,6 +107,7 @@ The `/fleet` summary strip links each state filter with its store count.
 `critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
 standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.
 Any other or empty severity answers `400`.
+The `/fleet/alerts` page has a severity strip linking `all`, `critical` and `warn` with counts.
 
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
