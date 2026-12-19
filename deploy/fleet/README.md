@@ -97,6 +97,11 @@ get a leading `'` so spreadsheets never run them as formulas. It answers `503` w
 `-` or `@` get a leading `'` so spreadsheets never run them as formulas. It answers `503` when the snapshot
 is missing.
 
+`/fleet`, `/api/fleet` and `/fleet/stores.csv` accept an optional `?state=` filter: `ok`,
+`degraded` (warn or critical), `offline` (unreachable, older or unknown) or `breach` (privacy_ok false).
+When filtered, `/fleet` keeps the filter in its stores CSV and JSON links. Any other or empty value answers
+`400`.
+
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.

@@ -188,6 +188,18 @@ stores_csv() {  # stores_csv: prints "<code> <csv body with | for CRLF>" from /f
   code=$(curl -s -o "$W/stores.csv" -w '%{http_code}' http://127.0.0.1:8090/fleet/stores.csv)
   echo "$code $(tr -d '\r' < "$W/stores.csv" | paste -sd '|')"
 }
+state_ids() {  # state_ids PATH: prints "<code> <store ids>" for /api/fleet or /fleet/stores.csv with a ?state= filter
+  local code
+  code=$(curl -s -o "$W/state.out" -w '%{http_code}' "http://127.0.0.1:8090$1")
+  echo "$code $(python3 -c 'import csv,json,sys
+t=open(sys.argv[1]).read()
+try:
+    ids=[r["store_id"] for r in json.loads(t).get("stores", [])]
+except ValueError:
+    ids=[r[0] for r in list(csv.reader(t.splitlines()))[1:]]
+print(",".join(sorted(ids)))' "$W/state.out")"
+}
+page_code() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8090$1"; }
 drill() {  # drill STORE: prints "<code> <privacy_ok>" from /api/fleet/stores/STORE
   local code
   code=$(curl -s -o "$W/drill.json" -w '%{http_code}' "http://127.0.0.1:8090/api/fleet/stores/$1")
@@ -423,6 +435,12 @@ echo "privacy breach: /fleet/alerts links CSV; /fleet/alerts.csv 200 mock-store,
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/stores.csv">stores CSV</a>' || die "privacy breach: /fleet does not link to /fleet/stores.csv"
 [[ $(stores_csv) == "200 store_id,state,open,cap_share,oldest_open_age_s,privacy_ok,active_alerts|mock-store,ok,"*",False,1|mock-down,ok,"*",True,0" ]] || die "privacy breach: /fleet/stores.csv unexpected: $(stores_csv)"
 echo "privacy breach: /fleet links stores CSV; /fleet/stores.csv 200 mock-store privacy_ok False 1 alert, mock-down True 0"
+[[ $(state_ids '/api/fleet?state=breach') == "200 mock-store" && $(state_ids '/fleet/stores.csv?state=breach') == "200 mock-store" ]] || die "privacy breach: ?state=breach unexpected: $(state_ids '/api/fleet?state=breach') / $(state_ids '/fleet/stores.csv?state=breach')"
+[[ $(state_ids '/api/fleet?state=ok') == "200 mock-down,mock-store" ]] || die "privacy breach: /api/fleet?state=ok unexpected: $(state_ids '/api/fleet?state=ok')"
+[[ $(page_code '/fleet?state=breach') == 200 ]] || die "privacy breach: /fleet?state=breach is not 200"
+curl -sf 'http://127.0.0.1:8090/fleet?state=breach' | grep -q '<a href="/fleet/stores.csv?state=breach">stores CSV</a>' || die "privacy breach: /fleet?state=breach CSV link lost the filter"
+[[ $(page_code '/fleet?state=bogus') == 400 && $(state_ids '/api/fleet?state=bogus') == "400 " && $(state_ids '/fleet/stores.csv?state=bogus') == "400 " ]] || die "privacy breach: unknown ?state= is not 400 on all three"
+echo "privacy breach: ?state=breach -> mock-store on /api/fleet and /fleet/stores.csv; ?state=ok -> both (mock-store state ok, privacy breached); /fleet keeps filter in CSV link; unknown state 400"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/alerts">alerts triage</a>' || die "privacy breach: /fleet does not link to /fleet/alerts"
 [[ $(alerts_page '') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts unexpected: $(alerts_page '')"
 [[ $(alerts_page '?store=mock-store') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts?store=mock-store unexpected: $(alerts_page '?store=mock-store')"

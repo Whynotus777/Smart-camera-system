@@ -50,6 +50,7 @@ def snapshot(path: Path, stale_after_s: float, now: float | None = None) -> dict
 
 def page(s: dict[str, Any], limit: int | None = 100) -> str:
     """The operator table as HTML; rows are tinted for warn, critical, privacy breach or unreachable."""
+    suffix = "" if "state_filter" not in s else "?state=" + quote(s["state_filter"], safe="")
     rows = []
     for r in s["stores"]:
         bad = r["privacy_ok"] is False
@@ -82,8 +83,18 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         "<title>Fleet</title><style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
         f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p>"
-        '<p><a href="/fleet/alerts">alerts triage</a> &middot; <a href="/fleet/stores.csv">stores CSV</a></p>'
-        f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
+        '<p><a href="/fleet/alerts">alerts triage</a> &middot; '
+        f'<a href="/fleet/stores.csv{suffix}">stores CSV</a> &middot; '
+        f'<a href="/api/fleet{suffix}">JSON</a></p>'
+        + (
+            ""
+            if "state_filter" not in s
+            else (
+                f"<p>showing state: {html.escape(s['state_filter'])} &middot; "
+                '<a href="/fleet">all stores</a></p>'
+            )
+        )
+        + f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
         f"<p>{totals}</p>"
     )
@@ -385,6 +396,32 @@ def stores_csv(got: dict[str, Any], snapshot_mode: bool) -> str:
     return out.getvalue()
 
 
+STATE_FILTERS = ("ok", "degraded", "offline", "breach")
+
+
+def state_matches(r: dict[str, Any], state: str) -> bool:
+    """Whether a store row is in the ?state= group: ok, degraded, offline, or privacy breach."""
+    if state == "breach":
+        return r.get("privacy_ok") is False
+    if state == "offline":
+        return r.get("state") in OFFLINE
+    if state == "degraded":
+        return r.get("state") in ("warn", "critical")
+    return r.get("state") == "ok"
+
+
+def filter_state(s: dict[str, Any], state: str) -> dict[str, Any]:
+    """The summary with only the stores in the ?state= group, plus the group name as state_filter."""
+    rows = [r for r in s.get("stores") or [] if isinstance(r, dict) and state_matches(r, state)]
+    return s | {"stores": rows, "state_filter": state}
+
+
+def state_query(path: str) -> tuple[str | None, bool]:
+    """The ?state= value (None if absent) and whether it is one of STATE_FILTERS."""
+    state = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("state", [])), None)
+    return state, state is None or state in STATE_FILTERS
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -426,15 +463,28 @@ def make_handler(
                 code = 200  # always scrapable; a missing or stale snapshot is reported as gauges
                 ctype, body = fleet_metrics.CONTENT_TYPE, fleet_metrics.render(got, snap is not None)
             elif path == "/api/fleet":
+                state, ok = state_query(self.path)
                 if got is not None:
                     s = s | {"privacy_breach": privacy_breach(got)}
+                    if state is not None and ok:
+                        s = filter_state(s, state)
+                if not ok:
+                    code = 400
+                    s = {"error": "unknown state", "allowed": list(STATE_FILTERS)}
                 ctype, body = "application/json", json.dumps(s)
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
                 ctype, body = "application/json", json.dumps(d)
             elif stores_csv_req:
-                ctype = "text/csv; charset=utf-8"
-                body = stores_csv(got, snap is not None) if got is not None else "snapshot unavailable\r\n"
+                state, ok = state_query(self.path)
+                if not ok:
+                    code, ctype, body = 400, "text/plain; charset=utf-8", "unknown state\r\n"
+                else:
+                    src = got if state is None or got is None else filter_state(got, state)
+                    ctype = "text/csv; charset=utf-8"
+                    body = (
+                        stores_csv(src, snap is not None) if src is not None else "snapshot unavailable\r\n"
+                    )
             elif alerts_api or alerts_page or alerts_csv_req:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 store = next(iter(query.get("store", [])), None)
@@ -454,10 +504,15 @@ def make_handler(
                 code, d = store_detail(got, snap is not None, cfg, store)
                 ctype, body = "text/html; charset=utf-8", store_page(d, code, quote(store, safe=""))
             else:
-                ctype, body = (
-                    "text/html; charset=utf-8",
-                    (page(s, cfg.fleet_backlog_warn) if code == 200 else "<p>snapshot unavailable</p>"),
-                )
+                state, ok = state_query(self.path)
+                if not ok:
+                    code = 400
+                    body = "<p>unknown state; use ok, degraded, offline or breach</p>"
+                elif code == 200:
+                    body = page(s if state is None else filter_state(s, state), cfg.fleet_backlog_warn)
+                else:
+                    body = "<p>snapshot unavailable</p>"
+                ctype = "text/html; charset=utf-8"
             data = body.encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
