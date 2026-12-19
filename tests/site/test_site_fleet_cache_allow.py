@@ -1,6 +1,7 @@
 """Tests HTTP caching and method hygiene on the six paginated CSV and JSON endpoints: 200 and 304 responses
 (GET and HEAD) carry Cache-Control: no-cache, other responses keep no-store, and POST, PUT, DELETE and PATCH
-on the six read-only endpoints answer 405 with Allow: GET, HEAD while other paths keep answering 501."""
+on the six read-only endpoints answer 405 with Allow: GET, HEAD, OPTIONS,
+while other paths keep answering 501."""
 
 import urllib.error
 import urllib.request
@@ -37,7 +38,7 @@ def check(base, paths, errors):
             assert code == 304 and h.get("Cache-Control") == "no-cache" and body == b""
         for method in ("POST", "PUT", "DELETE", "PATCH"):
             code, h, _ = fetch(base + path, method)
-            assert code == 405 and h.get("Allow") == "GET, HEAD", (path, method)
+            assert code == 405 and h.get("Allow") == "GET, HEAD, OPTIONS", (path, method)
     for url, code in errors:
         got, h, _ = fetch(base + url)
         assert got == code and h.get("Cache-Control") == "no-store"

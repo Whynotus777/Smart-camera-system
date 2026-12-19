@@ -1359,8 +1359,26 @@ def make_handler(
             if not self.head_only:
                 self.wfile.write(data)
 
+        def do_OPTIONS(self) -> None:  # noqa: N802 (http.server API)
+            """204 with Allow: GET, HEAD, OPTIONS on the six paginated endpoints; 501 elsewhere."""
+            path = self.path.split("?", 1)[0]
+            store_alerts = path.startswith(STORE_API) and path.endswith("/alerts")
+            store_csv = path.startswith(STORE_PAGE) and path.endswith("/alerts.csv")
+            if (
+                path not in ("/api/fleet", ALERTS_API, ALERTS_CSV, STORES_CSV)
+                and not store_alerts
+                and not store_csv
+            ):
+                self.send_error(501, "Unsupported method ('OPTIONS')")
+                return
+            self.send_response(204)
+            self.send_header("Allow", "GET, HEAD, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
         def method_not_allowed(self) -> None:
-            """405 with Allow: GET, HEAD on the six paginated endpoints; 501 elsewhere, as before."""
+            """405 with Allow: GET, HEAD, OPTIONS on the six paginated endpoints; 501 elsewhere, as before."""
             path = self.path.split("?", 1)[0]
             store_alerts = path.startswith(STORE_API) and path.endswith("/alerts")
             store_csv = path.startswith(STORE_PAGE) and path.endswith("/alerts.csv")
@@ -1370,7 +1388,7 @@ def make_handler(
                 return
             data = b"method not allowed\n"
             self.send_response(405)
-            self.send_header("Allow", "GET, HEAD")
+            self.send_header("Allow", "GET, HEAD, OPTIONS")
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -1379,6 +1397,11 @@ def make_handler(
                 self.wfile.write(data)
 
         do_POST = do_PUT = do_DELETE = do_PATCH = method_not_allowed
+
+        def end_headers(self) -> None:
+            """Every response carries X-Content-Type-Options: nosniff so browsers never MIME-sniff it."""
+            self.send_header("X-Content-Type-Options", "nosniff")
+            super().end_headers()
 
         def log_message(self, *_: Any) -> None:
             pass

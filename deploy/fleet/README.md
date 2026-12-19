@@ -225,6 +225,10 @@ and proxies revalidate with the ETag instead of reusing stale fleet data; other 
 POST, PUT, DELETE and PATCH on these read-only endpoints answer `405 Method Not Allowed` with
 `Allow: GET, HEAD`; on other paths unsupported methods still answer 501.
 
+OPTIONS on those same six endpoints answers `204 No Content` with `Allow: GET, HEAD, OPTIONS` and an empty
+body; the 405 responses there now send `Allow: GET, HEAD, OPTIONS` too. Every fleet dashboard response carries
+`X-Content-Type-Options: nosniff`, so browsers never MIME-sniff CSV, JSON or HTML responses.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the
