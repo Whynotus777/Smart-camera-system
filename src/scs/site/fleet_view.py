@@ -345,15 +345,16 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         + ([] if "sort" not in d else ["sort=" + d["sort"]])
         + limit_param(d)
     )
-    suffix = "?" + "&".join(params) if params else ""
+    kept_off = params + ([f"offset={d['offset']}"] if d.get("offset") else [])
+    keep_suffix = "?" + "&".join(kept_off) if kept_off else ""
     head = (
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
         "<title>Fleet alerts</title><style>body{font:14px system-ui;margin:2em}"
         "table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
         '<p><a href="/fleet">back to fleet</a> &middot; '
-        f'<a href="/api/fleet/alerts{e(suffix)}">JSON</a> &middot; '
-        f'<a href="/fleet/alerts.csv{e(suffix)}">CSV</a></p><h1>Fleet alerts'
+        f'<a href="/api/fleet/alerts{e(keep_suffix)}">JSON</a> &middot; '
+        f'<a href="/fleet/alerts.csv{e(keep_suffix)}">CSV</a></p><h1>Fleet alerts'
         + ("" if store is None else f": {e(str(store))}")
         + "</h1>"
     )
@@ -366,6 +367,8 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
             if msg == "unknown severity"
             else "<p>invalid limit; use a positive integer</p>"
             if msg == "invalid limit"
+            else "<p>invalid offset; use a non-negative integer</p>"
+            if msg == "invalid offset"
             else "<p>empty key</p>"
         )
     if code == 503:
@@ -397,6 +400,7 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
             ("key", d.get("key_filter")),
             ("sort", d.get("sort")),
             ("limit", d.get("limit")),
+            ("offset", d.get("offset") or None),
         )
         if v is not None
     )
@@ -425,8 +429,9 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
             f"<p>key: {e(d['key_filter'])} &middot; "
             f'<a href="/fleet/alerts{e("?" + "&".join(kept_key) if kept_key else "")}">clear key</a></p>'
         )
-    body = head + form + clear + breach + f"<p>{fresh}</p>{strip}{sorts}<h2>active alerts: {d['count']}</h2>"
-    return body + table
+    pages = alert_page_links(d, params) if code == 200 else ""
+    body = head + form + clear + breach + f"<p>{fresh}</p>{strip}{sorts}{pages}"
+    return body + f"<h2>active alerts: {d['count']}</h2>" + table
 
 
 ROLLUP_API = "/api/fleet/summary"
@@ -833,6 +838,36 @@ def alert_limit_links(d: dict[str, Any], params: list[str]) -> str:
     return "<p>limit: " + " &middot; ".join(items) + "</p>"
 
 
+def skip_alerts(d: dict[str, Any], n: int | None) -> dict[str, Any]:
+    """The alerts body without the first n alerts after filtering and sorting, plus n as offset."""
+    if n is None:
+        return d
+    rest = d["alerts"][n:]
+    return d | {"alerts": rest, "count": len(rest), "offset": n, "offset_total": len(d["alerts"])}
+
+
+def alert_page_links(d: dict[str, Any], params: list[str]) -> str:
+    """The alerts X-Y of N line with prev/next links stepping by ?limit=, when paging is in use."""
+    off, lim = d.get("offset") or 0, d.get("limit")
+    if not off and lim is None:
+        return ""
+    total = d.get("offset_total", d.get("limit_total", len(d["alerts"])))
+    base = [x for x in params if not x.startswith("offset=")]
+
+    def href(o: int) -> str:
+        q = "&".join(base + ([f"offset={o}"] if o else []))
+        return html.escape("/fleet/alerts" + ("?" + q if q else ""))
+
+    parts = []
+    if off:
+        parts.append(f'<a href="{href(max(off - lim, 0) if lim else 0)}">prev</a>')
+    if lim and off + lim < total:
+        parts.append(f'<a href="{href(off + lim)}">next</a>')
+    start = min(off + 1, total) if total else 0
+    span = f"alerts {start}-{min(off + len(d['alerts']), total)} of {total}"
+    return f"<p>{span}" + (" &middot; " + " &middot; ".join(parts) if parts else "") + "</p>"
+
+
 def cap_alerts(d: dict[str, Any], n: int | None) -> dict[str, Any]:
     """The alerts body with only the first n alerts after filtering and sorting, plus n as limit."""
     if n is None:
@@ -1117,7 +1152,11 @@ def make_handler(
                     code = 400
                     d = {"error": "invalid limit"}
                 elif sev_ok and code == 200:
-                    d = cap_alerts(d, lim)
+                    d = cap_alerts(skip_alerts(d, offset_query(self.path)[0]), lim)
+                if not offset_query(self.path)[1] and sev_ok:
+                    sev_ok = False
+                    code = 400
+                    d = {"error": "invalid offset"}
                 if alerts_api:
                     ctype, body = "application/json", json.dumps(d)
                 elif not sev_ok:

@@ -140,6 +140,14 @@ Empty, negative or non-integer values answer `400`. `/fleet` keeps `?offset=` in
 and search form, while its filter, sort and limit links start again from the first store. When `?limit=`
 is active or the offset is positive, `/fleet` shows prev/next links that step by the limit.
 
+`/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` also accept the same optional `?offset=`
+skip: a non-negative integer (`0` allowed) that drops that many alerts after the `?store=`, `?severity=`,
+`?key=` and `?q=` filters and `?sort=`, and before `?limit=`. The severity strip counts are taken before
+pagination, and an offset past the end returns no alerts. Empty, negative or non-integer values answer
+`400`. `/fleet/alerts` keeps `?offset=` in its CSV and JSON links and search form, while its severity,
+sort and limit links start again from the first alert. When `?limit=` is active or the offset is
+positive, it shows an alerts X-Y of N line with prev/next links that step by the limit.
+
 `/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` accept an optional `?severity=` filter,
 `critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
 standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.
