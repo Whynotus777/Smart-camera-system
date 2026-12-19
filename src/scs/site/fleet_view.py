@@ -1352,12 +1352,33 @@ def make_handler(
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "no-cache" if extra else "no-store")
             for name, value in extra:
                 self.send_header(name, value)
             self.end_headers()
             if not self.head_only:
                 self.wfile.write(data)
+
+        def method_not_allowed(self) -> None:
+            """405 with Allow: GET, HEAD on the six paginated endpoints; 501 elsewhere, as before."""
+            path = self.path.split("?", 1)[0]
+            store_alerts = path.startswith(STORE_API) and path.endswith("/alerts")
+            store_csv = path.startswith(STORE_PAGE) and path.endswith("/alerts.csv")
+            six = ("/api/fleet", ALERTS_API, ALERTS_CSV, STORES_CSV)
+            if path not in six and not store_alerts and not store_csv:
+                self.send_error(501, f"Unsupported method ({self.command!r})")
+                return
+            data = b"method not allowed\n"
+            self.send_response(405)
+            self.send_header("Allow", "GET, HEAD")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        do_POST = do_PUT = do_DELETE = do_PATCH = method_not_allowed
 
         def log_message(self, *_: Any) -> None:
             pass

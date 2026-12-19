@@ -220,6 +220,11 @@ response body. When an `If-None-Match` request header matches it (exact, weak `W
 list, or `*`), GET and HEAD answer `304 Not Modified` with the ETag and pagination headers and no body; a
 non-matching header answers 200 as usual. Error responses carry no ETag.
 
+On 200 and 304 responses (GET and HEAD) those same six endpoints send `Cache-Control: no-cache`, so clients
+and proxies revalidate with the ETag instead of reusing stale fleet data; other responses keep `no-store`.
+POST, PUT, DELETE and PATCH on these read-only endpoints answer `405 Method Not Allowed` with
+`Allow: GET, HEAD`; on other paths unsupported methods still answer 501.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the
