@@ -8,6 +8,7 @@ import html
 import json
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -302,6 +303,48 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
     return head + breach + f"<p>{fresh}</p><h2>active alerts: {d['count']}</h2>{table}"
 
 
+ROLLUP_API = "/api/fleet/summary"
+ROLLUP_SCHEMA = "scs.fleet_rollup/1"
+OFFLINE = ("unreachable", "older", "unknown")
+SEVERITY = {
+    "privacy": "critical",
+    "unreachable": "critical",
+    "disk": "critical",
+    "queue-cap": "warning",
+    "queue-backlog": "warning",
+    "fleet-backlog": "warning",
+    "upload": "notice",
+    "evicted": "notice",
+    "standby": "notice",
+}
+
+
+def rollup(got: dict[str, Any] | None, snapshot_mode: bool) -> tuple[int, dict[str, Any]]:
+    """Compact health and alert rollup for uptime and pager monitors; 503 when the snapshot is missing."""
+    rows = [r for r in (got or {}).get("stores") or [] if isinstance(r, dict)]
+    alerts = (got or {}).get("alerts") if snapshot_mode else None
+    alerts = [a for a in alerts or [] if isinstance(a, dict)]
+    by_sev = {"critical": 0, "warning": 0, "notice": 0}
+    for a in alerts:
+        by_sev[SEVERITY.get(str(a.get("key")), "warning")] += 1
+    offline = sum(r.get("state") in OFFLINE for r in rows)
+    degraded = sum(r.get("state") in ("warn", "critical") for r in rows)
+    body = {
+        "schema": ROLLUP_SCHEMA,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),  # noqa: UP017 (datetime.UTC needs 3.11; Jetson runs 3.10)
+        "snapshot_present": got is not None,
+        "snapshot_stale": got is None or (snapshot_mode and bool(got.get("stale"))),
+        "stores_total": len(rows),
+        "stores_ok": len(rows) - offline - degraded,
+        "stores_degraded": degraded,
+        "stores_offline": offline,
+        "privacy_breach_stores": privacy_breach(got),
+        "active_alerts_total": len(alerts),
+        "alerts_by_severity": by_sev,
+    }
+    return (200 if got is not None else 503), body
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -310,6 +353,7 @@ def make_handler(
             path = self.path.split("?", 1)[0]
             alerts_api = path == ALERTS_API
             alerts_page = path == ALERTS_PAGE
+            rollup_api = path == ROLLUP_API
             drill = path.startswith(STORE_API)
             html_drill = path.startswith(STORE_PAGE)
             if (
@@ -318,6 +362,7 @@ def make_handler(
                 and not html_drill
                 and not alerts_api
                 and not alerts_page
+                and not rollup_api
             ):
                 self.send_error(404)
                 return
@@ -340,6 +385,9 @@ def make_handler(
                 if got is not None:
                     s = s | {"privacy_breach": privacy_breach(got)}
                 ctype, body = "application/json", json.dumps(s)
+            elif rollup_api:
+                code, d = rollup(got, snap is not None)
+                ctype, body = "application/json", json.dumps(d)
             elif alerts_api or alerts_page:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 store = next(iter(query.get("store", [])), None)

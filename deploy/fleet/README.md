@@ -92,6 +92,12 @@ drilldown page, and links back to `/fleet` and to the JSON. It answers `503` whe
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.
 
+`/api/fleet/summary` returns `scs.fleet_rollup/1` JSON for lightweight uptime and pager monitors:
+`generated_at`, `snapshot_stale`, store counts (`stores_total`, `stores_ok`, `stores_degraded`,
+`stores_offline`), `privacy_breach_stores`, `active_alerts_total` and `alerts_by_severity` (critical:
+privacy, unreachable, disk; notice: upload, evicted, standby; other alerts count as warning). It answers
+`503` when the snapshot is missing and `200` with `snapshot_stale` true when the snapshot is stale.
+
 `grafana-dashboard.json` is a Grafana dashboard over the `/metrics` gauges: stores up and total, privacy breach
 count, snapshot age, stale and present, active alerts, and per-store up, privacy, queue and alert panels. Unit
 tests check that every metric a panel queries is emitted by `/metrics`.

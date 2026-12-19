@@ -173,6 +173,11 @@ alerts_page() {  # alerts_page QUERY: prints "<code> <breach|clean> <active|none
   grep -q '<a href="/fleet/stores/mock-store">mock-store</a></td><td>privacy</td>' "$W/alerts.html" && m=yes
   echo "$code $b $a $m"
 }
+rollup() {  # rollup: prints "<code> <stores_total> <privacy_breach_stores> <active_alerts_total> <critical> <stale>" from /api/fleet/summary
+  local code
+  code=$(curl -s -o "$W/rollup.json" -w '%{http_code}' http://127.0.0.1:8090/api/fleet/summary)
+  echo "$code $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["stores_total"], json.dumps(d["privacy_breach_stores"]), d["active_alerts_total"], d["alerts_by_severity"]["critical"], json.dumps(d["snapshot_stale"]))' "$W/rollup.json")"
+}
 drill() {  # drill STORE: prints "<code> <privacy_ok>" from /api/fleet/stores/STORE
   local code
   code=$(curl -s -o "$W/drill.json" -w '%{http_code}' "http://127.0.0.1:8090/api/fleet/stores/$1")
@@ -398,6 +403,9 @@ echo "privacy breach: /api/fleet/alerts -> $(alerts_api '')"
 [[ $(alerts_api '?store=mock-down') == '200 0 [] []' ]] || die "privacy breach: /api/fleet/alerts?store=mock-down unexpected: $(alerts_api '?store=mock-down')"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d["schema"]=="scs.fleet_alerts/1" and d["store"]=="mock-down" and d["snapshot_present"] is True and d["stale"] is False))' "$W/alerts.json" || die "privacy breach: /api/fleet/alerts JSON unexpected"
 echo "privacy breach: /api/fleet/alerts 200 count 1 breach [mock-store]; ?store=mock-store same; ?store=mock-down count 0 breach []"
+[[ $(rollup) == '200 2 ["mock-store"] 1 1 false' ]] || die "privacy breach: /api/fleet/summary unexpected: $(rollup)"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d["schema"]=="scs.fleet_rollup/1" and d["snapshot_present"] is True and d["generated_at"] and d["stores_ok"]+d["stores_degraded"]+d["stores_offline"]==2))' "$W/rollup.json" || die "privacy breach: /api/fleet/summary JSON unexpected"
+echo "privacy breach: /api/fleet/summary 200 stores 2, breach [mock-store], 1 active alert, 1 critical"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/alerts">alerts triage</a>' || die "privacy breach: /fleet does not link to /fleet/alerts"
 [[ $(alerts_page '') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts unexpected: $(alerts_page '')"
 [[ $(alerts_page '?store=mock-store') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts?store=mock-store unexpected: $(alerts_page '?store=mock-store')"
@@ -426,6 +434,8 @@ curl -sf http://127.0.0.1:8090/fleet/stores/mock-store | grep -q '<a href="/flee
 echo "privacy recovery: /fleet/stores/mock-store links alerts triage without a badge"
 [[ $(alerts_api '') == '200 0 [] []' && $(alerts_api '?store=mock-store') == '200 0 [] []' ]] || die "privacy recovery: /api/fleet/alerts unexpected: $(alerts_api '')"
 echo "privacy recovery: /api/fleet/alerts 200 count 0 breach [], ?store=mock-store count 0"
+[[ $(rollup) == '200 2 [] 0 0 false' ]] || die "privacy recovery: /api/fleet/summary unexpected: $(rollup)"
+echo "privacy recovery: /api/fleet/summary 200 stores 2, breach [], 0 active alerts"
 [[ $(alerts_page '') == "200 clean none no" && $(alerts_page '?store=mock-store') == "200 clean none no" ]] || die "privacy recovery: /fleet/alerts unexpected: $(alerts_page '')"
 echo "privacy recovery: /fleet/alerts 200 breach banner cleared, no active alerts"
 
