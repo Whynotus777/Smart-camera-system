@@ -193,6 +193,13 @@ store_alerts_csv() {  # store_alerts_csv STORE [QUERY]: prints "<code> <csv body
   code=$(curl -s -o "$W/store_alerts.csv" -w '%{http_code}' "http://127.0.0.1:8090/fleet/stores/$1/alerts.csv${2:-}")
   echo "$code $(tr -d '\r' < "$W/store_alerts.csv" | paste -sd '|')"
 }
+store_alerts_api() {  # store_alerts_api STORE [QUERY]: prints "<code> <store> <count> <keys>" from /api/fleet/stores/STORE/alerts
+  local code
+  code=$(curl -s -o "$W/store_alerts.json" -w '%{http_code}' "http://127.0.0.1:8090/api/fleet/stores/$1/alerts${2:-}")
+  echo "$code $(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+print(d.get("store", d.get("error")), d.get("count", "-"), ",".join(a["key"] for a in d.get("alerts", [])) or "-")' "$W/store_alerts.json")"
+}
 sev_count() {  # sev_count PATH: prints "<code> <alert count>" for /api/fleet/alerts or data rows for /fleet/alerts.csv
   local code
   code=$(curl -s -o "$W/sev.out" -w '%{http_code}' "http://127.0.0.1:8090$1")
@@ -476,6 +483,12 @@ curl -sf http://127.0.0.1:8090/fleet/stores/mock-store | grep -q '<a href="/flee
 [[ $(store_alerts_csv no-such-store) == "404 unknown store" ]] || die "privacy breach: unknown store alerts CSV is not 404 plain text"
 [[ $(page_code '/fleet/stores/mock-store/alerts.csv?severity=bogus') == 400 ]] || die "privacy breach: store alerts CSV unknown severity is not 400"
 echo "privacy breach: /fleet/stores/mock-store links alerts CSV; mock-store CSV has its privacy row (critical same); mock-down and warn header only; unknown store 404; bad severity 400"
+[[ $(store_alerts_api mock-store) == "200 mock-store 1 privacy" && $(store_alerts_api mock-store '?severity=critical') == "200 mock-store 1 privacy" ]] || die "privacy breach: /api/fleet/stores/mock-store/alerts unexpected: $(store_alerts_api mock-store)"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d.get("schema")!="scs.fleet_alerts/1")' "$W/store_alerts.json" || die "privacy breach: store alerts JSON schema unexpected"
+[[ $(store_alerts_api mock-store '?severity=warn') == "200 mock-store 0 -" && $(store_alerts_api mock-down) == "200 mock-down 0 -" ]] || die "privacy breach: mock-store warn or mock-down alerts JSON unexpected"
+[[ $(store_alerts_api no-such-store) == "404 unknown store - -" && $(page_code '/api/fleet/stores/mock-store/alerts?severity=') == 400 ]] || die "privacy breach: store alerts JSON 404/400 unexpected"
+[[ $(drill mock-store) == "200 false" ]] || die "privacy breach: /api/fleet/stores/mock-store drilldown broke"
+echo "privacy breach: /api/fleet/stores/mock-store/alerts 200 count 1 privacy (critical same), warn 0, mock-down 0; unknown store 404; empty severity 400; drilldown JSON intact"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/alerts">alerts triage</a>' || die "privacy breach: /fleet does not link to /fleet/alerts"
 [[ $(alerts_page '') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts unexpected: $(alerts_page '')"
 [[ $(alerts_page '?store=mock-store') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts?store=mock-store unexpected: $(alerts_page '?store=mock-store')"

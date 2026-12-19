@@ -480,7 +480,8 @@ def make_handler(
             rollup_api = path == ROLLUP_API
             alerts_csv_req = path == ALERTS_CSV
             stores_csv_req = path == STORES_CSV
-            drill = path.startswith(STORE_API)
+            store_alerts_api = path.startswith(STORE_API) and path.endswith("/alerts")
+            drill = path.startswith(STORE_API) and not store_alerts_api
             store_csv = path.startswith(STORE_PAGE) and path.endswith("/alerts.csv")
             html_drill = path.startswith(STORE_PAGE) and not store_csv
             if (
@@ -488,6 +489,7 @@ def make_handler(
                 and not drill
                 and not html_drill
                 and not store_csv
+                and not store_alerts_api
                 and not alerts_api
                 and not alerts_page
                 and not rollup_api
@@ -560,23 +562,36 @@ def make_handler(
             elif drill:
                 code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
                 ctype, body = "application/json", json.dumps(d)
-            elif store_csv:
-                store = unquote(path[len(STORE_PAGE) : -len("/alerts.csv")])
+            elif store_alerts_api or store_csv:
+                api = store_alerts_api
+                pre, suf = (STORE_API, "/alerts") if api else (STORE_PAGE, "/alerts.csv")
+                store = unquote(path[len(pre) : -len(suf)])
                 sev, sev_ok = severity_query(self.path)
                 known = {x.store_id for x in cfg.stores} | {
                     r.get("store_id") for r in (got or {}).get("stores") or [] if isinstance(r, dict)
                 }
-                if not sev_ok:
-                    code, ctype, body = 400, "text/plain; charset=utf-8", "unknown severity\n"
-                elif got is None:
-                    code, ctype, body = 503, "text/plain; charset=utf-8", "snapshot unavailable\n"
-                elif store not in known:
-                    code, ctype, body = 404, "text/plain; charset=utf-8", "unknown store\n"
+                plain = "application/json" if api else "text/plain; charset=utf-8"
+                problem = (
+                    (400, "unknown severity")
+                    if not sev_ok
+                    else (503, "snapshot unavailable")
+                    if got is None
+                    else (404, "unknown store")
+                    if store not in known
+                    else None
+                )
+                if problem:
+                    code = problem[0]
+                    ctype = plain
+                    body = json.dumps({"error": problem[1]}) if api else problem[1] + "\n"
                 else:
-                    _, d = alerts_report(got, snap is not None, store)
+                    code, d = alerts_report(got, snap is not None, store)
                     if sev is not None:
                         d = filter_severity(d, sev)
-                    ctype, body = "text/csv; charset=utf-8", alerts_csv(d)
+                    if api:
+                        ctype, body = "application/json", json.dumps(d | {"store": store})
+                    else:
+                        ctype, body = "text/csv; charset=utf-8", alerts_csv(d)
             elif html_drill:
                 store = unquote(path[len(STORE_PAGE) :])
                 code, d = store_detail(got, snap is not None, cfg, store)

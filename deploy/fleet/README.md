@@ -114,6 +114,10 @@ linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the
 snapshot is missing.
 
+`/api/fleet/stores/<store_id>/alerts` is the JSON form of the same per-store export: `scs.fleet_alerts/1`
+scoped to the store, with the same `?severity=` filter. Errors are JSON: `400` unknown or empty severity,
+`404` unknown store, `503` missing snapshot.
+
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.
