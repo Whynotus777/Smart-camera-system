@@ -239,7 +239,8 @@ def store_page(d: dict[str, Any], code: int, link: str) -> str:
     badge = f" ({n} active)" if n else ""
     nav = (
         f'<p><a href="/api/fleet/stores/{link}">JSON</a> &middot; '
-        f'<a href="/fleet/alerts?store={link}">alerts triage{badge}</a></p>'
+        f'<a href="/fleet/alerts?store={link}">alerts triage{badge}</a> &middot; '
+        f'<a href="/fleet/stores/{link}/alerts.csv">alerts CSV</a></p>'
     )
     if code == 503:
         return head + f"<h1>{e(str(d['store_id']))}</h1>{nav}<p>snapshot unavailable</p>"
@@ -480,11 +481,13 @@ def make_handler(
             alerts_csv_req = path == ALERTS_CSV
             stores_csv_req = path == STORES_CSV
             drill = path.startswith(STORE_API)
-            html_drill = path.startswith(STORE_PAGE)
+            store_csv = path.startswith(STORE_PAGE) and path.endswith("/alerts.csv")
+            html_drill = path.startswith(STORE_PAGE) and not store_csv
             if (
                 path not in ("/", "/fleet", "/api/fleet", "/healthz", "/metrics")
                 and not drill
                 and not html_drill
+                and not store_csv
                 and not alerts_api
                 and not alerts_page
                 and not rollup_api
@@ -557,6 +560,23 @@ def make_handler(
             elif drill:
                 code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
                 ctype, body = "application/json", json.dumps(d)
+            elif store_csv:
+                store = unquote(path[len(STORE_PAGE) : -len("/alerts.csv")])
+                sev, sev_ok = severity_query(self.path)
+                known = {x.store_id for x in cfg.stores} | {
+                    r.get("store_id") for r in (got or {}).get("stores") or [] if isinstance(r, dict)
+                }
+                if not sev_ok:
+                    code, ctype, body = 400, "text/plain; charset=utf-8", "unknown severity\n"
+                elif got is None:
+                    code, ctype, body = 503, "text/plain; charset=utf-8", "snapshot unavailable\n"
+                elif store not in known:
+                    code, ctype, body = 404, "text/plain; charset=utf-8", "unknown store\n"
+                else:
+                    _, d = alerts_report(got, snap is not None, store)
+                    if sev is not None:
+                        d = filter_severity(d, sev)
+                    ctype, body = "text/csv; charset=utf-8", alerts_csv(d)
             elif html_drill:
                 store = unquote(path[len(STORE_PAGE) :])
                 code, d = store_detail(got, snap is not None, cfg, store)

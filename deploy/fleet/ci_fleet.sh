@@ -188,6 +188,11 @@ stores_csv() {  # stores_csv: prints "<code> <csv body with | for CRLF>" from /f
   code=$(curl -s -o "$W/stores.csv" -w '%{http_code}' http://127.0.0.1:8090/fleet/stores.csv)
   echo "$code $(tr -d '\r' < "$W/stores.csv" | paste -sd '|')"
 }
+store_alerts_csv() {  # store_alerts_csv STORE [QUERY]: prints "<code> <csv body with | for CRLF>" from /fleet/stores/STORE/alerts.csv
+  local code
+  code=$(curl -s -o "$W/store_alerts.csv" -w '%{http_code}' "http://127.0.0.1:8090/fleet/stores/$1/alerts.csv${2:-}")
+  echo "$code $(tr -d '\r' < "$W/store_alerts.csv" | paste -sd '|')"
+}
 sev_count() {  # sev_count PATH: prints "<code> <alert count>" for /api/fleet/alerts or data rows for /fleet/alerts.csv
   local code
   code=$(curl -s -o "$W/sev.out" -w '%{http_code}' "http://127.0.0.1:8090$1")
@@ -464,6 +469,13 @@ for want in '<a href="/fleet/alerts">all 1</a>' '<a href="/fleet/alerts?severity
 done
 curl -sf 'http://127.0.0.1:8090/fleet/alerts?store=mock-store' | grep -qF '<a href="/fleet/alerts?store=mock-store&amp;severity=critical">critical 1</a>' || die "privacy breach: /fleet/alerts?store=mock-store severity strip lost the store filter"
 echo "privacy breach: /fleet/alerts severity strip links all 1, critical 1, warn 0, keeping ?store=mock-store"
+curl -sf http://127.0.0.1:8090/fleet/stores/mock-store | grep -q '<a href="/fleet/stores/mock-store/alerts.csv">alerts CSV</a>' || die "privacy breach: /fleet/stores/mock-store does not link its alerts CSV"
+[[ $(store_alerts_csv mock-store) == "200 store_id,key,since|mock-store,privacy,"* ]] || die "privacy breach: /fleet/stores/mock-store/alerts.csv unexpected: $(store_alerts_csv mock-store)"
+[[ $(store_alerts_csv mock-store '?severity=critical') == "$(store_alerts_csv mock-store)" ]] || die "privacy breach: mock-store alerts CSV ?severity=critical unexpected"
+[[ $(store_alerts_csv mock-down) == "200 store_id,key,since" && $(store_alerts_csv mock-store '?severity=warn') == "200 store_id,key,since" ]] || die "privacy breach: mock-down or ?severity=warn alerts CSV not header only"
+[[ $(store_alerts_csv no-such-store) == "404 unknown store" ]] || die "privacy breach: unknown store alerts CSV is not 404 plain text"
+[[ $(page_code '/fleet/stores/mock-store/alerts.csv?severity=bogus') == 400 ]] || die "privacy breach: store alerts CSV unknown severity is not 400"
+echo "privacy breach: /fleet/stores/mock-store links alerts CSV; mock-store CSV has its privacy row (critical same); mock-down and warn header only; unknown store 404; bad severity 400"
 curl -sf http://127.0.0.1:8090/fleet | grep -q '<a href="/fleet/alerts">alerts triage</a>' || die "privacy breach: /fleet does not link to /fleet/alerts"
 [[ $(alerts_page '') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts unexpected: $(alerts_page '')"
 [[ $(alerts_page '?store=mock-store') == "200 breach active yes" ]] || die "privacy breach: /fleet/alerts?store=mock-store unexpected: $(alerts_page '?store=mock-store')"
@@ -498,6 +510,8 @@ echo "privacy recovery: /api/fleet/summary 200 stores 2, breach [], 0 active ale
 echo "privacy recovery: /fleet/alerts.csv 200 header only"
 [[ $(stores_csv) == "200 store_id,state,open,cap_share,oldest_open_age_s,privacy_ok,active_alerts|mock-store,ok,"*",True,0|mock-down,ok,"*",True,0" ]] || die "privacy recovery: /fleet/stores.csv unexpected: $(stores_csv)"
 echo "privacy recovery: /fleet/stores.csv 200 both stores privacy_ok True, 0 alerts"
+[[ $(store_alerts_csv mock-store) == "200 store_id,key,since" ]] || die "privacy recovery: mock-store alerts CSV unexpected: $(store_alerts_csv mock-store)"
+echo "privacy recovery: /fleet/stores/mock-store/alerts.csv 200 header only"
 [[ $(alerts_page '') == "200 clean none no" && $(alerts_page '?store=mock-store') == "200 clean none no" ]] || die "privacy recovery: /fleet/alerts unexpected: $(alerts_page '')"
 echo "privacy recovery: /fleet/alerts 200 breach banner cleared, no active alerts"
 

@@ -109,6 +109,11 @@ standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in
 Any other or empty severity answers `400`.
 The `/fleet/alerts` page has a severity strip linking `all`, `critical` and `warn` with counts.
 
+`/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
+linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
+empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the
+snapshot is missing.
+
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.
