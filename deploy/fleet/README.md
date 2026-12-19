@@ -107,6 +107,10 @@ When filtered, `/fleet` keeps the filter in its stores CSV and JSON links. Any o
 `400`.
 The `/fleet` summary strip links each state filter with its store count.
 
+The same three routes also accept an optional `?q=` store search: a case-insensitive substring of
+the store id, which combines with `?state=`. A blank `?q=` shows every store. `/fleet` has a search box
+that keeps the active state filter, and its stores CSV and JSON links keep both filters.
+
 `/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` accept an optional `?severity=` filter,
 `critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
 standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.

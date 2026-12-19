@@ -50,7 +50,7 @@ def snapshot(path: Path, stale_after_s: float, now: float | None = None) -> dict
 
 def page(s: dict[str, Any], limit: int | None = 100) -> str:
     """The operator table as HTML; rows are tinted for warn, critical, privacy breach or unreachable."""
-    suffix = "" if "state_filter" not in s else "?state=" + quote(s["state_filter"], safe="")
+    suffix = html.escape(fleet_query(s.get("state_filter"), s.get("q_filter")), quote=False)
     rows = []
     for r in s["stores"]:
         bad = r["privacy_ok"] is False
@@ -86,12 +86,28 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         '<p><a href="/fleet/alerts">alerts triage</a> &middot; '
         f'<a href="/fleet/stores.csv{suffix}">stores CSV</a> &middot; '
         f'<a href="/api/fleet{suffix}">JSON</a></p>'
+        + '<form method="get" action="/fleet"><input type="search" name="q" placeholder="find store"'
+        f' value="{html.escape(s.get("q_filter", ""), quote=True)}">'
+        + (
+            ""
+            if "state_filter" not in s
+            else f'<input type="hidden" name="state" value="{html.escape(s["state_filter"], quote=True)}">'
+        )
+        + "</form>"
+        + (
+            ""
+            if "q_filter" not in s
+            else f"<p>matching: {html.escape(s['q_filter'])} &middot; "
+            f'<a href="/fleet{html.escape(fleet_query(s.get("state_filter"), None), quote=False)}">'
+            "clear search</a></p>"
+        )
         + (
             ""
             if "state_filter" not in s
             else (
                 f"<p>showing state: {html.escape(s['state_filter'])} &middot; "
-                '<a href="/fleet">all stores</a></p>'
+                f'<a href="/fleet{html.escape(fleet_query(None, s.get("q_filter")), quote=False)}">'
+                "all stores</a></p>"
             )
         )
         + f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
@@ -424,6 +440,29 @@ def filter_state(s: dict[str, Any], state: str) -> dict[str, Any]:
     return s | {"stores": rows, "state_filter": state}
 
 
+def filter_q(s: dict[str, Any], q: str | None) -> dict[str, Any]:
+    """The summary with only the stores whose store_id contains q (case-insensitive), plus q as q_filter."""
+    if not q:
+        return s
+    rows = [
+        r
+        for r in s.get("stores") or []
+        if isinstance(r, dict) and q.casefold() in str(r.get("store_id")).casefold()
+    ]
+    return s | {"stores": rows, "q_filter": q}
+
+
+def q_query(path: str) -> str | None:
+    """The ?q= search text, stripped; None when absent or blank."""
+    return next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("q", [])), "").strip() or None
+
+
+def fleet_query(state: str | None, q: str | None) -> str:
+    """The ?state=&q= suffix that keeps the active filters on links between /fleet, its JSON and its CSV."""
+    pairs = ([("state", state)] if state else []) + ([("q", q)] if q else [])
+    return "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in pairs) if pairs else ""
+
+
 def state_query(path: str) -> tuple[str | None, bool]:
     """The ?state= value (None if absent) and whether it is one of STATE_FILTERS."""
     state = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("state", [])), None)
@@ -434,7 +473,9 @@ def state_links(s: dict[str, Any]) -> str:
     """Summary strip of clickable ?state= filters, each with its store count over the rows shown."""
     rows = [r for r in s.get("stores") or [] if isinstance(r, dict)]
     items = " &middot; ".join(
-        f'<a href="/fleet?state={f}">{f} {sum(state_matches(r, f) for r in rows)}</a>' for f in STATE_FILTERS
+        f'<a href="/fleet{html.escape(fleet_query(f, s.get("q_filter")), quote=False)}">'
+        f"{f} {sum(state_matches(r, f) for r in rows)}</a>"
+        for f in STATE_FILTERS
     )
     return f"<p>filter by state: {items}</p>"
 
@@ -565,6 +606,7 @@ def make_handler(
                     s = s | {"privacy_breach": privacy_breach(got)}
                     if state is not None and ok:
                         s = filter_state(s, state)
+                    s = filter_q(s, q_query(self.path))
                 if not ok:
                     code = 400
                     s = {"error": "unknown state", "allowed": list(STATE_FILTERS)}
@@ -578,6 +620,7 @@ def make_handler(
                     code, ctype, body = 400, "text/plain; charset=utf-8", "unknown state\r\n"
                 else:
                     src = got if state is None or got is None else filter_state(got, state)
+                    src = None if src is None else filter_q(src, q_query(self.path))
                     ctype = "text/csv; charset=utf-8"
                     body = (
                         stores_csv(src, snap is not None) if src is not None else "snapshot unavailable\r\n"
@@ -665,7 +708,10 @@ def make_handler(
                     code = 400
                     body = "<p>unknown state; use ok, degraded, offline or breach</p>"
                 elif code == 200:
-                    body = page(s if state is None else filter_state(s, state), cfg.fleet_backlog_warn)
+                    body = page(
+                        filter_q(s if state is None else filter_state(s, state), q_query(self.path)),
+                        cfg.fleet_backlog_warn,
+                    )
                 else:
                     body = "<p>snapshot unavailable</p>"
                 ctype = "text/html; charset=utf-8"
