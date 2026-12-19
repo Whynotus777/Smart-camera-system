@@ -199,6 +199,12 @@ include pagination metadata: `offset` (0 when not given), `limit` (null when not
 filtered count before `?offset=` and `?limit=`) and `has_more` (true when more rows follow this page).
 Existing keys are unchanged.
 
+On `200` responses, the six paginated CSV and JSON endpoints (`/fleet/stores.csv`, `/fleet/alerts.csv`,
+`/fleet/stores/<store_id>/alerts.csv`, `/api/fleet`, `/api/fleet/alerts` and `/api/fleet/stores/<store_id>/alerts`)
+send `X-Total-Count` (the filtered count before paging), `X-Offset` and `X-Has-More` (`true` or `false`), plus
+`X-Limit` when `?limit=` is set. Error responses send none of them, so CSV consumers see the total and any
+truncation without a separate JSON request.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the
