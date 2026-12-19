@@ -82,3 +82,18 @@ def test_unfiltered_fleet_page_links_csv_and_json_without_a_filter(view, tmp_pat
     code, body = get(base + "/fleet")
     assert code == 200 and ids_html(body) == ["a", "b", "c", "d"] and "showing state" not in body
     assert '<a href="/fleet/stores.csv">stores CSV</a>' in body and '<a href="/api/fleet">JSON</a>' in body
+
+
+def test_fleet_summary_strip_links_each_state_filter_with_its_count(view, tmp_path):
+    base = setup(view, tmp_path)
+    code, body = get(base + "/fleet")
+    assert code == 200
+    for state, n in {"ok": 2, "degraded": 1, "offline": 1, "breach": 1}.items():
+        assert f'<a href="/fleet?state={state}">{state} {n}</a>' in body
+        assert get(base + "/fleet?state=" + state)[0] == 200
+    # a filtered page counts only the rows it shows
+    filtered = get(base + "/fleet?state=breach")[1]
+    assert (
+        '<a href="/fleet?state=ok">ok 1</a>' in filtered
+        and '<a href="/fleet?state=degraded">degraded 0</a>' in filtered
+    )

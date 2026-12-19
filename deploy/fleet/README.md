@@ -101,6 +101,7 @@ is missing.
 `degraded` (warn or critical), `offline` (unreachable, older or unknown) or `breach` (privacy_ok false).
 When filtered, `/fleet` keeps the filter in its stores CSV and JSON links. Any other or empty value answers
 `400`.
+The `/fleet` summary strip links each state filter with its store count.
 
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to

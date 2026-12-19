@@ -96,7 +96,7 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         )
         + f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
-        f"<p>{totals}</p>"
+        f"<p>{totals}</p>{state_links(s)}"
     )
 
 
@@ -420,6 +420,15 @@ def state_query(path: str) -> tuple[str | None, bool]:
     """The ?state= value (None if absent) and whether it is one of STATE_FILTERS."""
     state = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("state", [])), None)
     return state, state is None or state in STATE_FILTERS
+
+
+def state_links(s: dict[str, Any]) -> str:
+    """Summary strip of clickable ?state= filters, each with its store count over the rows shown."""
+    rows = [r for r in s.get("stores") or [] if isinstance(r, dict)]
+    items = " &middot; ".join(
+        f'<a href="/fleet?state={f}">{f} {sum(state_matches(r, f) for r in rows)}</a>' for f in STATE_FILTERS
+    )
+    return f"<p>filter by state: {items}</p>"
 
 
 def make_handler(
