@@ -21,6 +21,7 @@ Binds 127.0.0.1 by default: clips show people, and access control is M3 work.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -36,6 +37,7 @@ from scs.app.crash import crashpoint
 from scs.app.labels import export_labels
 from scs.app.roles import clip_dir, db_path, log, role_lock
 from scs.app.store import DECISIONS, ReviewConflict, Store
+from scs.site.fleet_view import etag_matches
 from scs.site.sec_headers import send_security_headers
 
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
@@ -147,10 +149,17 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             extra: dict[str, str] | None = None,
             cache: str = "no-store",
         ) -> None:
+            etag = None
+            if cache == "no-cache" and code == 200:
+                etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+                if etag_matches(self.headers.get("If-None-Match"), etag):
+                    code, body = 304, b""
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
+            if etag:
+                self.send_header("ETag", etag)
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
