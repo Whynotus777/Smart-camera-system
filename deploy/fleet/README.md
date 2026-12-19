@@ -194,6 +194,11 @@ search form, while its severity, sort, limit and clear links start again from th
 `?limit=` is active or the offset is positive, it shows an alerts X-Y of N line with prev/next links
 that step by the limit.
 
+The JSON endpoints `/api/fleet`, `/api/fleet/alerts` and `/api/fleet/stores/<store_id>/alerts` always
+include pagination metadata: `offset` (0 when not given), `limit` (null when not given), `total` (the
+filtered count before `?offset=` and `?limit=`) and `has_more` (true when more rows follow this page).
+Existing keys are unchanged.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the

@@ -673,6 +673,15 @@ def offset_query(path: str) -> tuple[int | None, bool]:
     return (int(raw), True) if raw.isascii() and raw.isdigit() else (None, False)
 
 
+def page_meta(d: dict[str, Any], key: str) -> dict[str, Any]:
+    """A JSON body plus offset, limit, total (filtered count before paging) and has_more."""
+    rows = d.get(key) or []
+    off = d.get("offset") or 0
+    total = d.get("offset_total", d.get("limit_total", len(rows)))
+    meta = {"offset": off, "limit": d.get("limit"), "total": total, "has_more": off + len(rows) < total}
+    return d | meta
+
+
 def apply_offset(s: dict[str, Any], n: int | None) -> dict[str, Any]:
     """The summary without the first n store rows after filtering and sorting, plus n as offset."""
     if not n:
@@ -1093,6 +1102,8 @@ def make_handler(
                 if not off_ok and code == 200:
                     code = 400
                     s = {"error": "invalid offset"}
+                if code == 200:
+                    s = page_meta(s, "stores")
                 ctype, body = "application/json", json.dumps(s)
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
@@ -1160,6 +1171,8 @@ def make_handler(
                     code = 400
                     d = {"error": "invalid offset"}
                 if alerts_api:
+                    if code == 200:
+                        d = page_meta(d, "alerts")
                     ctype, body = "application/json", json.dumps(d)
                 elif not sev_ok:
                     ctype, body = "text/plain; charset=utf-8", d["error"] + "\n"
@@ -1227,7 +1240,7 @@ def make_handler(
                     d = sort_alerts(d, a_sort)
                     d = cap_alerts(skip_alerts(d, offset_query(self.path)[0]), limit_query(self.path)[0])
                     if api:
-                        ctype, body = "application/json", json.dumps(d)
+                        ctype, body = "application/json", json.dumps(page_meta(d, "alerts"))
                     elif store_alerts_page:
                         ctype, body = "text/html; charset=utf-8", store_alerts_html(d)
                     else:
