@@ -83,6 +83,11 @@ store alerts. Unit tests check that every metric a rule names is emitted by `/me
 freshness, plus links back to `/fleet` and to the JSON drilldown. It answers `404` for an unknown store and
 `503` when the snapshot is missing, like the JSON endpoint.
 
+`/fleet/alerts` is the HTML alerts triage page, linked from `/fleet`: the same active alerts and
+`?store=<store_id>` filter as the JSON endpoint, a red privacy-breach banner, each store linked to its
+drilldown page, and links back to `/fleet` and to the JSON. It answers `503` when the snapshot is missing and
+`200` with a stale banner when the snapshot is stale.
+
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.

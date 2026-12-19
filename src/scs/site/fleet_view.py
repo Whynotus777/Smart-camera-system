@@ -79,6 +79,7 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         "<title>Fleet</title><style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
         f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p>"
+        '<p><a href="/fleet/alerts">alerts triage</a></p>'
         f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
         f"<p>{totals}</p>"
@@ -146,6 +147,7 @@ def freshness(s: dict[str, Any]) -> str:
     return f"<p>snapshot age {s['snapshot_age_s']:.0f} s{warn}</p>"
 
 
+ALERTS_PAGE = "/fleet/alerts"
 ALERTS_API = "/api/fleet/alerts"
 ALERTS_SCHEMA = "scs.fleet_alerts/1"
 
@@ -257,6 +259,44 @@ def store_page(d: dict[str, Any], code: int, link: str) -> str:
     )
 
 
+def alerts_page_html(d: dict[str, Any], code: int) -> str:
+    """The alerts triage page as HTML from the alerts API body; every store id and alert field is escaped."""
+    e = html.escape
+    store = d.get("store")
+    suffix = "" if store is None else "?store=" + quote(str(store), safe="")
+    head = (
+        '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
+        "<title>Fleet alerts</title><style>body{font:14px system-ui;margin:2em}"
+        "table{border-collapse:collapse}"
+        "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
+        '<p><a href="/fleet">back to fleet</a> &middot; '
+        f'<a href="/api/fleet/alerts{e(suffix)}">JSON</a></p><h1>Fleet alerts'
+        + ("" if store is None else f": {e(str(store))}")
+        + "</h1>"
+    )
+    if code == 503:
+        return head + "<p>snapshot unavailable</p>"
+    breach = ""
+    if d["privacy_breach"]:
+        names = ", ".join(e(str(b)) for b in d["privacy_breach"])
+        breach = f'<p style="background:#ffebe9;padding:4px 8px"><b>PRIVACY BREACH</b>: {names}</p>'
+    fresh = f"snapshot age {d['snapshot_age_s']:.0f} s" if d["snapshot_age_s"] is not None else "live scrape"
+    if d["stale"]:
+        fresh += ' <b style="color:#cf222e">STALE: the monitor has not written recently</b>'
+    if not d["alerts"]:
+        table = "<p>no active alerts</p>"
+    else:
+        rows = "".join(
+            "<tr><td>"
+            f'<a href="/fleet/stores/{quote(str(a.get("store_id")), safe="")}">'
+            f"{e(str(a.get('store_id')))}</a>"
+            f"</td><td>{e(str(a.get('key')))}</td><td>{e(str(a.get('since')))}</td></tr>"
+            for a in d["alerts"]
+        )
+        table = f"<table><tr><th>store</th><th>alert</th><th>since</th></tr>{rows}</table>"
+    return head + breach + f"<p>{fresh}</p><h2>active alerts: {d['count']}</h2>{table}"
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -264,6 +304,7 @@ def make_handler(
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
             alerts_api = path == ALERTS_API
+            alerts_page = path == ALERTS_PAGE
             drill = path.startswith(STORE_API)
             html_drill = path.startswith(STORE_PAGE)
             if (
@@ -271,6 +312,7 @@ def make_handler(
                 and not drill
                 and not html_drill
                 and not alerts_api
+                and not alerts_page
             ):
                 self.send_error(404)
                 return
@@ -293,10 +335,14 @@ def make_handler(
                 if got is not None:
                     s = s | {"privacy_breach": privacy_breach(got)}
                 ctype, body = "application/json", json.dumps(s)
-            elif alerts_api:
+            elif alerts_api or alerts_page:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                code, d = alerts_report(got, snap is not None, next(iter(query.get("store", [])), None))
-                ctype, body = "application/json", json.dumps(d)
+                store = next(iter(query.get("store", [])), None)
+                code, d = alerts_report(got, snap is not None, store)
+                if alerts_api:
+                    ctype, body = "application/json", json.dumps(d)
+                else:
+                    ctype, body = "text/html; charset=utf-8", alerts_page_html(d, code)
             elif drill:
                 code, d = store_detail(got, snap is not None, cfg, unquote(path[len(STORE_API) :]))
                 ctype, body = "application/json", json.dumps(d)
