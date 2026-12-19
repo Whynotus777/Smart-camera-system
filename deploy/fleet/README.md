@@ -138,6 +138,11 @@ warning, notice), `oldest` (longest-running first), `newest` or `store_id`, with
 then key. It combines with `?store=`, `?severity=` and `?q=`. `/fleet/alerts` has a sort strip that keeps
 the active filters, and its links and search form keep `?sort=`. Any other or empty value answers `400`.
 
+`/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` also accept an optional `?key=` filter that keeps
+only alerts whose key equals the value exactly (case-sensitive). It combines with `?store=`, `?severity=`,
+`?q=` and `?sort=`, and an unknown key returns no alerts. `/fleet/alerts` keeps `?key=` in its links and search
+form and shows a clear-key link. An empty `?key=` answers `400`.
+
 The per-store alerts routes `/fleet/stores/<store_id>/alerts`, `/api/fleet/stores/<store_id>/alerts` and
 `/fleet/stores/<store_id>/alerts.csv` also accept optional `?q=` (case-insensitive substring of the alert key)
 and `?sort=` (`severity`, `oldest` or `newest`), which combine with `?severity=`. The page has a search box and a

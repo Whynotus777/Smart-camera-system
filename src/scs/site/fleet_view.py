@@ -310,6 +310,7 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         ([] if store is None else ["store=" + quote(str(store), safe="")])
         + ([] if "severity" not in d else ["severity=" + d["severity"]])
         + ([] if not q_text else ["q=" + quote(q_text, safe="")])
+        + key_param(d)
         + ([] if "sort" not in d else ["sort=" + d["sort"]])
     )
     suffix = "?" + "&".join(params) if params else ""
@@ -325,7 +326,14 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         + "</h1>"
     )
     if code == 400:
-        return head + "<p>unknown severity; use critical or warn</p>"
+        msg = d.get("error", "unknown severity")
+        return head + (
+            "<p>unknown sort; use severity, oldest, newest or store_id</p>"
+            if msg == "unknown sort"
+            else "<p>unknown severity; use critical or warn</p>"
+            if msg == "unknown severity"
+            else "<p>empty key</p>"
+        )
     if code == 503:
         return head + "<p>snapshot unavailable</p>"
     breach = ""
@@ -349,7 +357,12 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
     strip = severity_links(d) if "severity_counts" in d else ""
     hidden = "".join(
         f'<input type="hidden" name="{k}" value="{e(str(v), quote=True)}">'
-        for k, v in (("store", store), ("severity", d.get("severity")), ("sort", d.get("sort")))
+        for k, v in (
+            ("store", store),
+            ("severity", d.get("severity")),
+            ("key", d.get("key_filter")),
+            ("sort", d.get("sort")),
+        )
         if v is not None
     )
     form = (
@@ -362,6 +375,12 @@ def alerts_page_html(d: dict[str, Any], code: int) -> str:
         keep = "?" + "&".join(kept) if kept else ""
         clear = f'<p>matching: {e(q_text)} &middot; <a href="/fleet/alerts{e(keep)}">clear search</a></p>'
     sorts = alert_sort_links(d) if code == 200 else ""
+    if "key_filter" in d:
+        kept_key = [x for x in params if not x.startswith("key=")]
+        clear += (
+            f"<p>key: {e(d['key_filter'])} &middot; "
+            f'<a href="/fleet/alerts{e("?" + "&".join(kept_key) if kept_key else "")}">clear key</a></p>'
+        )
     body = head + form + clear + breach + f"<p>{fresh}</p>{strip}{sorts}<h2>active alerts: {d['count']}</h2>"
     return body + table
 
@@ -516,6 +535,20 @@ def filter_alert_q(
     return d | {"alerts": alerts, "count": len(alerts), "q_filter": q}
 
 
+def key_query(path: str) -> tuple[str | None, bool]:
+    """The ?key= exact alert key (None if absent) and whether it is non-empty."""
+    key = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("key", [])), None)
+    return key, key is None or key.strip() != ""
+
+
+def filter_key(d: dict[str, Any], key: str | None) -> dict[str, Any]:
+    """The alerts report with only alerts whose key equals ?key=, plus key_filter."""
+    if key is None:
+        return d
+    alerts = [a for a in d["alerts"] if str(a.get("key")) == key]
+    return d | {"alerts": alerts, "count": len(alerts), "key_filter": key}
+
+
 def q_query(path: str) -> str | None:
     """The ?q= search text, stripped; None when absent or blank."""
     return next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("q", [])), "").strip() or None
@@ -614,6 +647,11 @@ def severity_query(path: str) -> tuple[str | None, bool]:
 STORE_ALERT_SORTS = ("severity", "oldest", "newest")
 
 
+def key_param(d: dict[str, Any]) -> list[str]:
+    """The key=<key> query part when a ?key= filter is active, else nothing."""
+    return [] if "key_filter" not in d else ["key=" + quote(str(d["key_filter"]), safe="")]
+
+
 def alert_sort_links(
     d: dict[str, Any], path: str = "/fleet/alerts", sorts: tuple[str, ...] = ALERT_SORTS
 ) -> str:
@@ -622,6 +660,7 @@ def alert_sort_links(
     base = [] if store is None else ["store=" + quote(str(store), safe="")]
     base += [] if "severity" not in d else ["severity=" + d["severity"]]
     base += [] if not d.get("q_filter") else ["q=" + quote(d["q_filter"], safe="")]
+    base += key_param(d) if path == "/fleet/alerts" else []
     items = []
     for o in sorts:
         href = html.escape(path + "?" + "&".join(base + ["sort=" + o]))
@@ -635,6 +674,7 @@ def severity_links(d: dict[str, Any]) -> str:
     base = [] if store is None else ["store=" + quote(str(store), safe="")]
     if d.get("q_filter"):
         base.append("q=" + quote(d["q_filter"], safe=""))
+    base += key_param(d)
     if "sort" in d:
         base.append("sort=" + d["sort"])
     counts = d["severity_counts"]
@@ -801,6 +841,7 @@ def make_handler(
                 code, d = alerts_report(got, snap is not None, store)
                 sev, sev_ok = severity_query(self.path)
                 a_sort, a_sort_ok = alert_sort_query(self.path)
+                key, key_ok = key_query(self.path)
                 if not sev_ok:
                     code = 400
                     d = {"error": "unknown severity", "allowed": list(SEVERITY_FILTERS)}
@@ -808,8 +849,12 @@ def make_handler(
                     sev_ok = False
                     code = 400
                     d = {"error": "unknown sort", "allowed": list(ALERT_SORTS)}
+                elif not key_ok:
+                    sev_ok = False
+                    code = 400
+                    d = {"error": "empty key"}
                 if sev_ok:
-                    d = filter_alert_q(d, q_query(self.path))
+                    d = filter_key(filter_alert_q(d, q_query(self.path)), key)
                     levels = [SEVERITY.get(str(x.get("key")), "warning") for x in d["alerts"]]
                     counts = {"critical": levels.count("critical"), "warn": levels.count("warning")}
                     d = d | {"severity_counts": counts, "severity_all": len(d["alerts"])}
