@@ -229,6 +229,11 @@ OPTIONS on those same six endpoints answers `204 No Content` with `Allow: GET, H
 body; the 405 responses there now send `Allow: GET, HEAD, OPTIONS` too. Every fleet dashboard response carries
 `X-Content-Type-Options: nosniff`, so browsers never MIME-sniff CSV, JSON or HTML responses.
 
+The three paginated CSV endpoints send `Content-Disposition: attachment` on 200 GET and HEAD responses, with
+filenames `stores.csv`, `alerts.csv` and `<store>-alerts.csv` (store characters outside ASCII letters, digits,
+`-`, `_` and `.` become `_`); JSON and HTML endpoints and error or 304 responses send none. Every fleet
+dashboard response also carries `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the

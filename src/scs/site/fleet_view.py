@@ -1090,6 +1090,7 @@ def make_handler(
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
             path = self.path.split("?", 1)[0]
             extra: list[tuple[str, str]] = []
+            attachment = ""
             alerts_api = path == ALERTS_API
             alerts_page = path == ALERTS_PAGE
             rollup_api = path == ROLLUP_API
@@ -1195,6 +1196,7 @@ def make_handler(
                     )
                     if src is not None:
                         extra = page_headers(src, "stores", self.path)
+                        attachment = "stores.csv"
             elif alerts_api or alerts_page or alerts_csv_req:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 store = next(iter(query.get("store", [])), None)
@@ -1244,6 +1246,7 @@ def make_handler(
                     ctype = "text/csv; charset=utf-8"
                     body = alerts_csv(d) if code == 200 else "snapshot unavailable\r\n"
                     extra = page_headers(d, "alerts", self.path) if code == 200 else []
+                    attachment = "alerts.csv" if code == 200 else ""
                 else:
                     ctype, body = "text/html; charset=utf-8", alerts_page_html(d, code)
             elif drill:
@@ -1312,6 +1315,10 @@ def make_handler(
                     else:
                         ctype, body = "text/csv; charset=utf-8", alerts_csv(d)
                         extra = page_headers(d, "alerts", self.path)
+                        safe = "".join(
+                            c if c.isascii() and (c.isalnum() or c in "-_.") else "_" for c in store
+                        )
+                        attachment = f"{safe}-alerts.csv"
             elif html_drill:
                 store = unquote(path[len(STORE_PAGE) :])
                 code, d = store_detail(got, snap is not None, cfg, store)
@@ -1355,6 +1362,8 @@ def make_handler(
             self.send_header("Cache-Control", "no-cache" if extra else "no-store")
             for name, value in extra:
                 self.send_header(name, value)
+            if attachment and code == 200:
+                self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
             self.end_headers()
             if not self.head_only:
                 self.wfile.write(data)
@@ -1401,6 +1410,8 @@ def make_handler(
         def end_headers(self) -> None:
             """Every response carries X-Content-Type-Options: nosniff so browsers never MIME-sniff it."""
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
             super().end_headers()
 
         def log_message(self, *_: Any) -> None:
