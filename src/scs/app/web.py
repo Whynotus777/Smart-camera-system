@@ -139,30 +139,38 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             send_security_headers(self)
             super().end_headers()
 
-        def _send(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
+        def _send(
+            self,
+            code: int,
+            body: bytes,
+            ctype: str,
+            extra: dict[str, str] | None = None,
+            cache: str = "no-store",
+        ) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _json(self, code: int, obj: Any) -> None:
-            self._send(code, json.dumps(obj).encode(), "application/json")
+        def _json(self, code: int, obj: Any, cache: str = "no-store") -> None:
+            self._send(code, json.dumps(obj).encode(), "application/json", cache=cache)
 
         def do_HEAD(self) -> None:  # noqa: N802
             self.do_GET()
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/healthz":
-                return self._json(200, {"ok": True})
+                return self._json(200, {"ok": True}, cache="no-cache")
             if self.path == "/api/alerts":
-                return self._json(200, app.alerts_json())
+                return self._json(200, app.alerts_json(), cache="no-cache")
             if self.path in ("/", "/index.html"):
-                return self._send(200, _page(app.alerts_json()).encode(), "text/html; charset=utf-8")
+                page = _page(app.alerts_json()).encode()
+                return self._send(200, page, "text/html; charset=utf-8", cache="no-cache")
             if m := CLIP_RE.match(self.path):
                 return self._clip(m.group(1))
             self._json(404, {"error": "not found"})
@@ -186,6 +194,24 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     {"Content-Range": f"bytes {start}-{end}/{len(data)}", "Accept-Ranges": "bytes"},
                 )
             self._send(200, data, "video/mp4", {"Accept-Ranges": "bytes"})
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            """OPTIONS answers 204 with the methods the review server implements."""
+            self.send_response(204)
+            self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+            """A 501 for an unimplemented method (PUT, DELETE, PATCH) also names the implemented ones."""
+            if code == 501:
+                self.send_response(501)
+                self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
+                self.send_header("Content-Type", "text/html;charset=utf-8")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            super().send_error(code, message, explain)
 
         def do_POST(self) -> None:  # noqa: N802
             m = REVIEW_RE.match(self.path)
