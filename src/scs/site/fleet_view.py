@@ -82,7 +82,7 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
         "<title>Fleet</title><style>body{font:14px system-ui;margin:2em}table{border-collapse:collapse}"
         "td,th{padding:4px 12px;border-bottom:1px solid #d0d7de;text-align:left}</style>"
         f"<h1>Fleet</h1><p>as of {html.escape(str(s['at']))}</p>"
-        '<p><a href="/fleet/alerts">alerts triage</a></p>'
+        '<p><a href="/fleet/alerts">alerts triage</a> &middot; <a href="/fleet/stores.csv">stores CSV</a></p>'
         f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
         f"<p>{totals}</p>"
@@ -367,6 +367,24 @@ def alerts_csv(d: dict[str, Any]) -> str:
     return out.getvalue()
 
 
+STORES_CSV = "/fleet/stores.csv"
+STORE_COLUMNS = ("store_id", "state", "open", "cap_share", "oldest_open_age_s", "privacy_ok", "active_alerts")
+
+
+def stores_csv(got: dict[str, Any], snapshot_mode: bool) -> str:
+    """One formula-safe RFC-4180 CSV row per store: state, queue figures, privacy, active alert count."""
+    alerts = got.get("alerts") if snapshot_mode else None
+    alerts = [a for a in alerts or [] if isinstance(a, dict)]
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\r\n")
+    w.writerow(STORE_COLUMNS)
+    for r in got.get("stores") or []:
+        if isinstance(r, dict):
+            n = sum(a.get("store_id") == r.get("store_id") for a in alerts)
+            w.writerow([csv_cell(r.get(k)) for k in STORE_COLUMNS[:-1]] + [str(n)])
+    return out.getvalue()
+
+
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
@@ -377,6 +395,7 @@ def make_handler(
             alerts_page = path == ALERTS_PAGE
             rollup_api = path == ROLLUP_API
             alerts_csv_req = path == ALERTS_CSV
+            stores_csv_req = path == STORES_CSV
             drill = path.startswith(STORE_API)
             html_drill = path.startswith(STORE_PAGE)
             if (
@@ -387,6 +406,7 @@ def make_handler(
                 and not alerts_page
                 and not rollup_api
                 and not alerts_csv_req
+                and not stores_csv_req
             ):
                 self.send_error(404)
                 return
@@ -412,6 +432,9 @@ def make_handler(
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
                 ctype, body = "application/json", json.dumps(d)
+            elif stores_csv_req:
+                ctype = "text/csv; charset=utf-8"
+                body = stores_csv(got, snap is not None) if got is not None else "snapshot unavailable\r\n"
             elif alerts_api or alerts_page or alerts_csv_req:
                 query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 store = next(iter(query.get("store", [])), None)

@@ -92,6 +92,11 @@ drilldown page, and links back to `/fleet` and to the JSON. It answers `503` whe
 columns `store_id`, `key`, `since`, linked from `/fleet/alerts`. Cells starting with `=`, `+`, `-` or `@`
 get a leading `'` so spreadsheets never run them as formulas. It answers `503` when the snapshot is missing.
 
+`/fleet/stores.csv` exports one RFC-4180 CSV row per store, linked from `/fleet`: `store_id`, `state`,
+`open`, `cap_share`, `oldest_open_age_s`, `privacy_ok` and `active_alerts`. Cells starting with `=`, `+`,
+`-` or `@` get a leading `'` so spreadsheets never run them as formulas. It answers `503` when the snapshot
+is missing.
+
 `/api/fleet/alerts` returns `scs.fleet_alerts/1` JSON: the flat list of active alerts across stores with
 `count`, the `privacy_breach` store list, and snapshot freshness. `?store=<store_id>` (URL-decoded) narrows it to
 one store. It answers `503` when the snapshot is missing and `200` with `stale` true when the snapshot is stale.
