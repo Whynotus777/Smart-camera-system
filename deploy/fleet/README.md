@@ -168,6 +168,10 @@ sort strip, and its links keep the active filters. Any other or empty sort answe
 They also accept an optional `?key=` filter that keeps only alerts whose key equals the value exactly
 (case-sensitive), combining with `?severity=`, `?q=` and `?sort=`. An unmatched key returns no alerts, and an
 empty `?key=` answers `400`. The page keeps `?key=` in its links and search form and shows a clear-key link.
+They also accept an optional `?limit=` cap: a positive integer that keeps only the first that many alerts
+after the `?severity=`, `?key=` and `?q=` filters and `?sort=` are applied. The severity strip counts are
+taken before this cap. Empty, zero, negative or non-integer values answer `400`. The page has a limit strip
+(1, 5, 10), keeps `?limit=` in its links, strips and search form, and shows a clear-limit link.
 
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or

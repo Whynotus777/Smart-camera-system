@@ -812,7 +812,7 @@ def alert_sort_links(
     base += [] if "severity" not in d else ["severity=" + d["severity"]]
     base += [] if not d.get("q_filter") else ["q=" + quote(d["q_filter"], safe="")]
     base += key_param(d)
-    base += limit_param(d) if path == "/fleet/alerts" else []
+    base += limit_param(d)
     items = []
     for o in sorts:
         href = html.escape(path + "?" + "&".join(base + ["sort=" + o]))
@@ -852,6 +852,7 @@ def store_alerts_html(d: dict[str, Any]) -> str:
         + ([] if not q_text else ["q=" + quote(q_text, safe="")])
         + key_param(d)
         + ([] if "sort" not in d else ["sort=" + d["sort"]])
+        + limit_param(d)
     )
     q = e("?" + "&".join(params)) if params else ""
     base = f"/fleet/stores/{link}/alerts"
@@ -882,7 +883,7 @@ def store_alerts_html(d: dict[str, Any]) -> str:
         fresh += ' <b style="color:#cf222e">STALE: the monitor has not written recently</b>'
     hidden = "".join(
         f'<input type="hidden" name="{"key" if k == "key_filter" else k}" value="{e(str(d[k]), quote=True)}">'
-        for k in ("severity", "key_filter", "sort")
+        for k in ("severity", "key_filter", "sort", "limit")
         if k in d
     )
     form = (
@@ -902,6 +903,20 @@ def store_alerts_html(d: dict[str, Any]) -> str:
             f"<p>key: {e(d['key_filter'])} &middot; "
             f'<a href="{e(base + ("?" + "&".join(kept_key) if kept_key else ""))}">clear key</a></p>'
         )
+    limit_part = ""
+    if "limit" in d:
+        kept_lim = [x for x in params if not x.startswith("limit=")]
+        limit_part = (
+            f"<p>showing at most {d['limit']} alerts of {d['limit_total']} &middot; "
+            f'<a href="{e(base + ("?" + "&".join(kept_lim) if kept_lim else ""))}">clear limit</a></p>'
+        )
+    kept_caps = [x for x in params if not x.startswith("limit=")]
+    caps = " &middot; ".join(
+        f'<a href="{e(base + "?" + "&".join(kept_caps + [f"limit={n}"]))}">'
+        + (f"<b>{n}</b>" if d.get("limit") == n else str(n))
+        + "</a>"
+        for n in (1, 5, 10)
+    )
     return (
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="30">'
         "<title>Store alerts</title><style>body{font:14px system-ui;margin:2em}"
@@ -911,7 +926,8 @@ def store_alerts_html(d: dict[str, Any]) -> str:
         f'<a href="/api/fleet/stores/{link}/alerts{q}">JSON</a> &middot; '
         f'<a href="/fleet/stores/{link}/alerts.csv{q}">CSV</a></p>'
         f"<h1>Alerts: {e(store)}</h1>{form}{clear}{breach}<p>{fresh}</p><p>filter by severity: {strip}</p>"
-        f"{alert_sort_links(d, base, STORE_ALERT_SORTS)}<h2>active alerts: {d['count']}</h2>{table}"
+        f"{alert_sort_links(d, base, STORE_ALERT_SORTS)}<p>limit: {caps}</p>{limit_part}"
+        f"<h2>active alerts: {d['count']}</h2>{table}"
     )
 
 
@@ -1085,6 +1101,8 @@ def make_handler(
                     if not a_sort_ok
                     else (400, "empty key")
                     if not key_ok
+                    else (400, "invalid limit")
+                    if not limit_query(self.path)[1]
                     else (503, "snapshot unavailable")
                     if got is None
                     else (404, "unknown store")
@@ -1109,6 +1127,7 @@ def make_handler(
                     if sev is not None:
                         d = filter_severity(d, sev)
                     d = sort_alerts(d, a_sort)
+                    d = cap_alerts(d, limit_query(self.path)[0])
                     if api:
                         ctype, body = "application/json", json.dumps(d)
                     elif store_alerts_page:
