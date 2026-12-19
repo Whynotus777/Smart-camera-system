@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import calendar
 import csv
+import hashlib
 import html
 import io
 import json
@@ -682,6 +683,16 @@ def page_meta(d: dict[str, Any], key: str) -> dict[str, Any]:
     return d | meta
 
 
+def etag_matches(header: str | None, etag: str) -> bool:
+    """Whether an If-None-Match header matches etag: *, exact, comma-separated lists, weak W/ ignored."""
+    if header is None:
+        return False
+    if header.strip() == "*":
+        return True
+    tags = [t.strip().removeprefix("W/") for t in header.split(",")]
+    return etag in tags
+
+
 def page_headers(d: dict[str, Any], key: str, path: str) -> list[tuple[str, str]]:
     """Pagination headers (X-Total-Count, X-Offset, X-Has-More, X-Limit when limited) for a paged body."""
     m = page_meta(d, key)
@@ -1333,6 +1344,11 @@ def make_handler(
                     body = "<p>snapshot unavailable</p>"
                 ctype = "text/html; charset=utf-8"
             data = body.encode()
+            if extra and code == 200:
+                etag = '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
+                extra = extra + [("ETag", etag)]
+                if etag_matches(self.headers.get("If-None-Match"), etag):
+                    code, data, self.head_only = 304, b"", True
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))

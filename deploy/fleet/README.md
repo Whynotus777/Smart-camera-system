@@ -215,6 +215,11 @@ HEAD is supported on those same six paginated CSV and JSON endpoints. It returns
 headers as GET, including Content-Length and the pagination and Link headers, with an empty body. HEAD on other
 paths stays unsupported (501).
 
+On 200 responses those same six endpoints send a quoted ETag, the first 16 hex digits of the SHA-256 of the
+response body. When an `If-None-Match` request header matches it (exact, weak `W/` prefix, a comma-separated
+list, or `*`), GET and HEAD answer `304 Not Modified` with the ETag and pagination headers and no body; a
+non-matching header answers 200 as usual. Error responses carry no ETag.
+
 `/fleet/stores/<store_id>/alerts.csv` exports one store's active alerts as RFC-4180 CSV (formula-safe),
 linked from `/fleet/stores/<store_id>`, and accepts the same `?severity=` filter (`400` if unknown or
 empty). It answers `404` plain text for a store that is not configured or in the snapshot, and `503` when the
