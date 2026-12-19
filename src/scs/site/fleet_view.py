@@ -694,9 +694,12 @@ def page_headers(d: dict[str, Any], key: str, path: str) -> list[tuple[str, str]
         return out
     links = []
     if off > 0:
+        links.append(f'<{page_link(path, 0)}>; rel="first"')
         links.append(f'<{page_link(path, max(off - lim, 0))}>; rel="prev"')
     if m["has_more"]:
         links.append(f'<{page_link(path, off + lim)}>; rel="next"')
+    if m["total"] > 0 and off + lim < m["total"]:
+        links.append(f'<{page_link(path, ((m["total"] - 1) // lim) * lim)}>; rel="last"')
     return out + ([("Link", ", ".join(links))] if links else [])
 
 
