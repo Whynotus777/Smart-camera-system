@@ -221,6 +221,17 @@ except ValueError:
     ids=[r[0] for r in list(csv.reader(t.splitlines()))[1:]]
 print(",".join(sorted(ids)))' "$W/state.out")"
 }
+sort_ids() {  # sort_ids PATH: prints "<code> <store ids in response order>" for /api/fleet or /fleet/stores.csv
+  local code
+  code=$(curl -s -o "$W/sort.out" -w '%{http_code}' "http://127.0.0.1:8090$1")
+  echo "$code $(python3 -c 'import csv,json,sys
+t=open(sys.argv[1]).read()
+try:
+    ids=[r["store_id"] for r in json.loads(t).get("stores", [])]
+except ValueError:
+    ids=[r[0] for r in list(csv.reader(t.splitlines()))[1:]]
+print(",".join(ids))' "$W/sort.out")"
+}
 page_code() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8090$1"; }
 drill() {  # drill STORE: prints "<code> <privacy_ok>" from /api/fleet/stores/STORE
   local code
@@ -472,6 +483,11 @@ echo "privacy breach: ?state=breach -> mock-store on /api/fleet and /fleet/store
 curl -sf 'http://127.0.0.1:8090/fleet?q=mock' | grep -q 'name="q" placeholder="find store" value="mock"' || die "privacy breach: /fleet?q=mock search box missing or not filled"
 curl -sf 'http://127.0.0.1:8090/fleet?q=mock' | grep -q '/fleet/stores/mock-down"' || die "privacy breach: /fleet?q=mock missing mock-down"
 echo "privacy breach: ?q= search matches store ids case-insensitively on /fleet, /api/fleet and /fleet/stores.csv, combines with ?state=; search box filled"
+[[ $(sort_ids '/api/fleet?sort=state') == "200 mock-store,mock-down" && $(sort_ids '/fleet/stores.csv?sort=state') == "200 mock-store,mock-down" ]] || die "privacy breach: ?sort=state unexpected: $(sort_ids '/api/fleet?sort=state')"
+[[ $(sort_ids '/api/fleet?sort=store_id') == "200 mock-down,mock-store" && $(sort_ids '/api/fleet?sort=alerts') == "200 mock-store,mock-down" ]] || die "privacy breach: ?sort=store_id or alerts unexpected: $(sort_ids '/api/fleet?sort=alerts')"
+[[ $(page_code '/api/fleet?sort=bogus') == 400 && $(page_code '/fleet?sort=') == 400 && $(page_code '/fleet/stores.csv?sort=bogus') == 400 ]] || die "privacy breach: unknown or empty ?sort= is not 400"
+curl -sf 'http://127.0.0.1:8090/fleet?sort=state' | grep -q '<a href="/fleet/stores.csv?sort=state">stores CSV</a>' || die "privacy breach: /fleet?sort=state CSV link does not keep sort"
+echo "privacy breach: ?sort=state and alerts put mock-store first, store_id order mock-down,mock-store on API and CSV; CSV link keeps sort; unknown/empty sort 400"
 [[ $(alerts_api '?q=PRIV') == '200 1 ["mock-store"] ["mock-store"]' && $(alerts_api '?q=nomatch') == '200 0 ["mock-store"] []' ]] || die "privacy breach: /api/fleet/alerts ?q= unexpected: $(alerts_api '?q=PRIV') / $(alerts_api '?q=nomatch')"
 [[ $(alerts_api '?severity=warn&q=mock') == '200 0 ["mock-store"] []' && $(alerts_api '?severity=critical&q=mock') == '200 1 ["mock-store"] ["mock-store"]' ]] || die "privacy breach: /api/fleet/alerts ?q= with ?severity= unexpected"
 [[ $(curl -s 'http://127.0.0.1:8090/fleet/alerts.csv?q=mock' | grep -c mock-store) == 1 && $(curl -s 'http://127.0.0.1:8090/fleet/alerts.csv?q=nomatch' | grep -c mock-store) == 0 ]] || die "privacy breach: /fleet/alerts.csv ?q= unexpected"

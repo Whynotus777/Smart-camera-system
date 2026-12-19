@@ -50,7 +50,7 @@ def snapshot(path: Path, stale_after_s: float, now: float | None = None) -> dict
 
 def page(s: dict[str, Any], limit: int | None = 100) -> str:
     """The operator table as HTML; rows are tinted for warn, critical, privacy breach or unreachable."""
-    suffix = html.escape(fleet_query(s.get("state_filter"), s.get("q_filter")), quote=False)
+    suffix = html.escape(fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort")), quote=False)
     rows = []
     for r in s["stores"]:
         bad = r["privacy_ok"] is False
@@ -93,12 +93,17 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             if "state_filter" not in s
             else f'<input type="hidden" name="state" value="{html.escape(s["state_filter"], quote=True)}">'
         )
+        + (
+            ""
+            if "sort" not in s
+            else f'<input type="hidden" name="sort" value="{html.escape(s["sort"], quote=True)}">'
+        )
         + "</form>"
         + (
             ""
             if "q_filter" not in s
             else f"<p>matching: {html.escape(s['q_filter'])} &middot; "
-            f'<a href="/fleet{html.escape(fleet_query(s.get("state_filter"), None), quote=False)}">'
+            f'<a href="/fleet{esc_query(s.get("state_filter"), None, s.get("sort"))}">'
             "clear search</a></p>"
         )
         + (
@@ -106,13 +111,13 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             if "state_filter" not in s
             else (
                 f"<p>showing state: {html.escape(s['state_filter'])} &middot; "
-                f'<a href="/fleet{html.escape(fleet_query(None, s.get("q_filter")), quote=False)}">'
+                f'<a href="/fleet{esc_query(None, s.get("q_filter"), s.get("sort"))}">'
                 "all stores</a></p>"
             )
         )
         + f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
-        f"<p>{totals}</p>{state_links(s)}"
+        f"<p>{totals}</p>{state_links(s)}{sort_links(s)}"
     )
 
 
@@ -484,9 +489,49 @@ def q_query(path: str) -> str | None:
     return next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("q", [])), "").strip() or None
 
 
-def fleet_query(state: str | None, q: str | None) -> str:
-    """The ?state=&q= suffix that keeps the active filters on links between /fleet, its JSON and its CSV."""
+SORTS = ("store_id", "state", "alerts", "age")
+STATE_RANK = {"unreachable": 0, "older": 1, "unknown": 2, "critical": 3, "warn": 4, "ok": 5}
+
+
+def sort_query(path: str) -> tuple[str | None, bool]:
+    """The ?sort= value (None if absent) and whether it is one of SORTS."""
+    sort = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("sort", [])), None)
+    return sort, sort is None or sort in SORTS
+
+
+def sort_stores(s: dict[str, Any], sort: str | None, snapshot_mode: bool) -> dict[str, Any]:
+    """Order store rows by ?sort=: store_id, state worst-first, most alerts, or oldest open candidate."""
+    if sort is None:
+        return s
+    rows = [r for r in s.get("stores") or [] if isinstance(r, dict)]
+    alerts = s.get("alerts") if snapshot_mode else None
+    alerts = [a for a in alerts or [] if isinstance(a, dict)]
+
+    def key(r: dict[str, Any]) -> tuple[Any, ...]:
+        sid = str(r.get("store_id"))
+        if sort == "state":
+            return (STATE_RANK.get(str(r.get("state")), 2), r.get("privacy_ok") is not False, sid)
+        if sort == "alerts":
+            return (-sum(a.get("store_id") == r.get("store_id") for a in alerts), sid)
+        if sort == "age":
+            age = r.get("oldest_open_age_s")
+            if isinstance(age, int | float) and not isinstance(age, bool):
+                return (False, -age, sid)
+            return (True, 0, sid)
+        return (sid,)
+
+    return s | {"stores": sorted(rows, key=key), "sort": sort}
+
+
+def esc_query(state: str | None, q: str | None, sort: str | None = None) -> str:
+    """fleet_query escaped for use inside an HTML href."""
+    return html.escape(fleet_query(state, q, sort), quote=False)
+
+
+def fleet_query(state: str | None, q: str | None, sort: str | None = None) -> str:
+    """The ?state=&q=&sort= suffix keeping active filters and sort on /fleet, JSON and CSV links."""
     pairs = ([("state", state)] if state else []) + ([("q", q)] if q else [])
+    pairs += [("sort", sort)] if sort else []
     return "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in pairs) if pairs else ""
 
 
@@ -496,11 +541,22 @@ def state_query(path: str) -> tuple[str | None, bool]:
     return state, state is None or state in STATE_FILTERS
 
 
+def sort_links(s: dict[str, Any]) -> str:
+    """Strip of clickable ?sort= orders, keeping the active ?state= and ?q= filters."""
+    items = " &middot; ".join(
+        f'<a href="/fleet{esc_query(s.get("state_filter"), s.get("q_filter"), o)}">'
+        + (f"<b>{o}</b>" if s.get("sort") == o else o)
+        + "</a>"
+        for o in SORTS
+    )
+    return f"<p>sort by: {items}</p>"
+
+
 def state_links(s: dict[str, Any]) -> str:
     """Summary strip of clickable ?state= filters, each with its store count over the rows shown."""
     rows = [r for r in s.get("stores") or [] if isinstance(r, dict)]
     items = " &middot; ".join(
-        f'<a href="/fleet{html.escape(fleet_query(f, s.get("q_filter")), quote=False)}">'
+        f'<a href="/fleet{html.escape(fleet_query(f, s.get("q_filter"), s.get("sort")), quote=False)}">'
         f"{f} {sum(state_matches(r, f) for r in rows)}</a>"
         for f in STATE_FILTERS
     )
@@ -636,20 +692,29 @@ def make_handler(
                     if state is not None and ok:
                         s = filter_state(s, state)
                     s = filter_q(s, q_query(self.path))
+                sort, sort_ok = sort_query(self.path)
+                if got is not None and ok and sort_ok:
+                    s = sort_stores(s, sort, snap is not None)
                 if not ok:
                     code = 400
                     s = {"error": "unknown state", "allowed": list(STATE_FILTERS)}
+                elif not sort_ok:
+                    code = 400
+                    s = {"error": "unknown sort", "allowed": list(SORTS)}
                 ctype, body = "application/json", json.dumps(s)
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
                 ctype, body = "application/json", json.dumps(d)
             elif stores_csv_req:
                 state, ok = state_query(self.path)
-                if not ok:
-                    code, ctype, body = 400, "text/plain; charset=utf-8", "unknown state\r\n"
+                sort, sort_ok = sort_query(self.path)
+                if not ok or not sort_ok:
+                    msg = "unknown state" if not ok else "unknown sort"
+                    code, ctype, body = 400, "text/plain; charset=utf-8", msg + "\r\n"
                 else:
                     src = got if state is None or got is None else filter_state(got, state)
                     src = None if src is None else filter_q(src, q_query(self.path))
+                    src = None if src is None else sort_stores(src, sort, snap is not None)
                     ctype = "text/csv; charset=utf-8"
                     body = (
                         stores_csv(src, snap is not None) if src is not None else "snapshot unavailable\r\n"
@@ -734,14 +799,16 @@ def make_handler(
                 ctype, body = "text/html; charset=utf-8", store_page(d, code, quote(store, safe=""))
             else:
                 state, ok = state_query(self.path)
+                sort, sort_ok = sort_query(self.path)
                 if not ok:
                     code = 400
                     body = "<p>unknown state; use ok, degraded, offline or breach</p>"
+                elif not sort_ok:
+                    code = 400
+                    body = "<p>unknown sort; use store_id, state, alerts or age</p>"
                 elif code == 200:
-                    body = page(
-                        filter_q(s if state is None else filter_state(s, state), q_query(self.path)),
-                        cfg.fleet_backlog_warn,
-                    )
+                    shown = filter_q(s if state is None else filter_state(s, state), q_query(self.path))
+                    body = page(sort_stores(shown, sort, snap is not None), cfg.fleet_backlog_warn)
                 else:
                     body = "<p>snapshot unavailable</p>"
                 ctype = "text/html; charset=utf-8"

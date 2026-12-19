@@ -111,6 +111,12 @@ The same three routes also accept an optional `?q=` store search: a case-insensi
 the store id, which combines with `?state=`. A blank `?q=` shows every store. `/fleet` has a search box
 that keeps the active state filter, and its stores CSV and JSON links keep both filters.
 
+`/fleet`, `/api/fleet` and `/fleet/stores.csv` also accept an optional `?sort=` order: `store_id`,
+`state` (worst first: unreachable, older, unknown, critical, warn, ok, with privacy breaches first within a
+state), `alerts` (most active alerts first) or `age` (oldest open labelling candidate first). Ties fall back
+to store id, and it combines with `?state=` and `?q=`. `/fleet` has a sort strip that keeps the active
+filters, and its links keep `?sort=`. Any other or empty value answers `400`.
+
 `/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` accept an optional `?severity=` filter,
 `critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
 standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.
