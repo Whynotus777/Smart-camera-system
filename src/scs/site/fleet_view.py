@@ -51,8 +51,10 @@ def snapshot(path: Path, stale_after_s: float, now: float | None = None) -> dict
 def page(s: dict[str, Any], limit: int | None = 100) -> str:
     """The operator table as HTML; rows are tinted for warn, critical, privacy breach or unreachable."""
     ma = s.get("min_alerts_filter")
+    lim = s.get("limit")
     suffix = html.escape(
-        fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), ma), quote=False
+        with_limit(fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), ma), lim),
+        quote=False,
     )
     rows = []
     for r in s["stores"]:
@@ -102,12 +104,13 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             else f'<input type="hidden" name="sort" value="{html.escape(s["sort"], quote=True)}">'
         )
         + ("" if ma is None else f'<input type="hidden" name="min_alerts" value="{ma}">')
+        + ("" if lim is None else f'<input type="hidden" name="limit" value="{lim}">')
         + "</form>"
         + (
             ""
             if "q_filter" not in s
             else f"<p>matching: {html.escape(s['q_filter'])} &middot; "
-            f'<a href="/fleet{esc_query(s.get("state_filter"), None, s.get("sort"), ma)}">'
+            f'<a href="/fleet{esc_query(s.get("state_filter"), None, s.get("sort"), ma, lim)}">'
             "clear search</a></p>"
         )
         + (
@@ -115,7 +118,7 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             if "state_filter" not in s
             else (
                 f"<p>showing state: {html.escape(s['state_filter'])} &middot; "
-                f'<a href="/fleet{esc_query(None, s.get("q_filter"), s.get("sort"), ma)}">'
+                f'<a href="/fleet{esc_query(None, s.get("q_filter"), s.get("sort"), ma, lim)}">'
                 "all stores</a></p>"
             )
         )
@@ -124,13 +127,24 @@ def page(s: dict[str, Any], limit: int | None = 100) -> str:
             if ma is None
             else (
                 f"<p>showing stores with at least {ma} active alerts &middot; "
-                f'<a href="/fleet{esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"))}">'
+                "<a href=\"/fleet"
+                + esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), None, lim)
+                + '">'
                 "clear min alerts</a></p>"
+            )
+        )
+        + (
+            ""
+            if lim is None
+            else (
+                f"<p>showing at most {lim} stores of {s.get('limit_total', lim)} &middot; "
+                f'<a href="/fleet{esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), ma)}">'
+                "clear limit</a></p>"
             )
         )
         + f"{freshness(s)}{backlog_line(s, limit)}{alerts_line(s)}{breach_line(s)}"
         f"<table><tr>{head}</tr>{''.join(rows)}</table>"
-        f"<p>{totals}</p>{state_links(s)}{sort_links(s)}{min_alerts_links(s)}"
+        f"<p>{totals}</p>{state_links(s)}{sort_links(s)}{min_alerts_links(s)}{limit_links(s)}"
     )
 
 
@@ -602,10 +616,14 @@ def sort_stores(s: dict[str, Any], sort: str | None, snapshot_mode: bool) -> dic
 
 
 def esc_query(
-    state: str | None, q: str | None, sort: str | None = None, min_alerts: int | None = None
+    state: str | None,
+    q: str | None,
+    sort: str | None = None,
+    min_alerts: int | None = None,
+    limit: int | None = None,
 ) -> str:
-    """fleet_query escaped for use inside an HTML href."""
-    return html.escape(fleet_query(state, q, sort, min_alerts), quote=False)
+    """fleet_query escaped for use inside an HTML href, keeping an active ?limit= cap."""
+    return html.escape(with_limit(fleet_query(state, q, sort, min_alerts), limit), quote=False)
 
 
 def fleet_query(
@@ -618,6 +636,42 @@ def fleet_query(
     return "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in pairs) if pairs else ""
 
 
+def with_limit(query: str, limit: int | None) -> str:
+    """A /fleet query suffix with &limit= appended when a ?limit= cap is active."""
+    if limit is None:
+        return query
+    return f"{query}&limit={limit}" if query else f"?limit={limit}"
+
+
+def limit_query(path: str) -> tuple[int | None, bool]:
+    """The ?limit= positive integer cap on stores shown (None if absent) and whether it is valid."""
+    raw = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("limit", [])), None)
+    if raw is None:
+        return None, True
+    ok = raw.isascii() and raw.isdigit() and int(raw) > 0
+    return (int(raw), True) if ok else (None, False)
+
+
+def apply_limit(s: dict[str, Any], n: int | None) -> dict[str, Any]:
+    """The summary with only the first n store rows after filtering and sorting, plus n as limit."""
+    if n is None:
+        return s
+    rows = s.get("stores") or []
+    return s | {"stores": rows[:n], "limit": n, "limit_total": len(rows)}
+
+
+def limit_links(s: dict[str, Any]) -> str:
+    """Strip of clickable ?limit= caps, keeping the active ?state=, ?q=, ?sort= and ?min_alerts=."""
+    base = fleet_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), s.get("min_alerts_filter"))
+    items = " &middot; ".join(
+        f'<a href="/fleet{html.escape(with_limit(base, n), quote=False)}">'
+        + (f"<b>{n}</b>" if s.get("limit") == n else str(n))
+        + "</a>"
+        for n in (1, 5, 10)
+    )
+    return f"<p>limit: {items}</p>"
+
+
 def state_query(path: str) -> tuple[str | None, bool]:
     """The ?state= value (None if absent) and whether it is one of STATE_FILTERS."""
     state = next(iter(parse_qs(urlsplit(path).query, keep_blank_values=True).get("state", [])), None)
@@ -627,8 +681,9 @@ def state_query(path: str) -> tuple[str | None, bool]:
 def sort_links(s: dict[str, Any]) -> str:
     """Strip of clickable ?sort= orders, keeping the active ?state= and ?q= filters."""
     items = " &middot; ".join(
-        f'<a href="/fleet'
-        f'{esc_query(s.get("state_filter"), s.get("q_filter"), o, s.get("min_alerts_filter"))}">'
+        '<a href="/fleet'
+        + esc_query(s.get("state_filter"), s.get("q_filter"), o, s.get("min_alerts_filter"), s.get("limit"))
+        + '">'
         + (f"<b>{o}</b>" if s.get("sort") == o else o)
         + "</a>"
         for o in SORTS
@@ -661,7 +716,9 @@ def filter_min_alerts(s: dict[str, Any], n: int | None, snapshot_mode: bool) -> 
 def min_alerts_links(s: dict[str, Any]) -> str:
     """Strip of clickable ?min_alerts= triage thresholds, keeping the active ?state=, ?q= and ?sort=."""
     items = " &middot; ".join(
-        f'<a href="/fleet{esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), n)}">'
+        "<a href=\"/fleet"
+        + esc_query(s.get("state_filter"), s.get("q_filter"), s.get("sort"), n, s.get("limit"))
+        + '">'
         + (f"<b>{n}+</b>" if s.get("min_alerts_filter") == n else f"{n}+")
         + "</a>"
         for n in (1, 2, 3)
@@ -673,7 +730,9 @@ def state_links(s: dict[str, Any]) -> str:
     """Summary strip of clickable ?state= filters, each with its store count over the rows shown."""
     rows = [r for r in s.get("stores") or [] if isinstance(r, dict)]
     items = " &middot; ".join(
-        f'<a href="/fleet{esc_query(f, s.get("q_filter"), s.get("sort"), s.get("min_alerts_filter"))}">'
+        "<a href=\"/fleet"
+        + esc_query(f, s.get("q_filter"), s.get("sort"), s.get("min_alerts_filter"), s.get("limit"))
+        + '">'
         f"{f} {sum(state_matches(r, f) for r in rows)}</a>"
         for f in STATE_FILTERS
     )
@@ -882,6 +941,12 @@ def make_handler(
                 elif not ma_ok:
                     code = 400
                     s = {"error": "invalid min_alerts"}
+                lim, lim_ok = limit_query(self.path)
+                if not lim_ok and code == 200:
+                    code = 400
+                    s = {"error": "invalid limit"}
+                elif got is not None and code == 200:
+                    s = apply_limit(s, lim)
                 ctype, body = "application/json", json.dumps(s)
             elif rollup_api:
                 code, d = rollup(got, snap is not None)
@@ -890,15 +955,18 @@ def make_handler(
                 state, ok = state_query(self.path)
                 sort, sort_ok = sort_query(self.path)
                 ma, ma_ok = min_alerts_query(self.path)
-                if not ok or not sort_ok or not ma_ok:
+                lim, lim_ok = limit_query(self.path)
+                if not ok or not sort_ok or not ma_ok or not lim_ok:
                     msg = "unknown state" if not ok else "unknown sort"
                     msg = msg if not ok or not sort_ok else "invalid min_alerts"
+                    msg = msg if not ok or not sort_ok or not ma_ok else "invalid limit"
                     code, ctype, body = 400, "text/plain; charset=utf-8", msg + "\r\n"
                 else:
                     src = got if state is None or got is None else filter_state(got, state)
                     src = None if src is None else filter_q(src, q_query(self.path))
                     src = None if src is None else filter_min_alerts(src, ma, snap is not None)
                     src = None if src is None else sort_stores(src, sort, snap is not None)
+                    src = None if src is None else apply_limit(src, lim)
                     ctype = "text/csv; charset=utf-8"
                     body = (
                         stores_csv(src, snap is not None) if src is not None else "snapshot unavailable\r\n"
@@ -1014,10 +1082,14 @@ def make_handler(
                 elif not min_alerts_query(self.path)[1]:
                     code = 400
                     body = "<p>invalid min_alerts; use a non-negative integer</p>"
+                elif not limit_query(self.path)[1]:
+                    code = 400
+                    body = "<p>invalid limit; use a positive integer</p>"
                 elif code == 200:
                     shown = filter_q(s if state is None else filter_state(s, state), q_query(self.path))
                     shown = filter_min_alerts(shown, min_alerts_query(self.path)[0], snap is not None)
-                    body = page(sort_stores(shown, sort, snap is not None), cfg.fleet_backlog_warn)
+                    shown = sort_stores(shown, sort, snap is not None)
+                    body = page(apply_limit(shown, limit_query(self.path)[0]), cfg.fleet_backlog_warn)
                 else:
                     body = "<p>snapshot unavailable</p>"
                 ctype = "text/html; charset=utf-8"

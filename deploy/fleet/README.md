@@ -128,6 +128,12 @@ with `?state=`, `?q=` and `?sort=`, and a valid value that matches no store retu
 negative or non-integer values answer `400`. `/fleet` has a min-alerts strip, keeps `?min_alerts=` in its
 links and search form, and shows a clear-min-alerts link.
 
+`/fleet`, `/api/fleet` and `/fleet/stores.csv` also accept an optional `?limit=` cap: a positive integer
+that keeps only the first that many stores after the `?state=`, `?min_alerts=`, `?q=` filters and `?sort=`
+are applied. Empty, zero, negative or non-integer values answer `400`. `/fleet` has a limit strip
+(1, 5, 10), keeps `?limit=` in its links, strips and search form, and shows a clear-limit link. Store rows
+carry no per-store heartbeat age, so an age-based stale-store filter is not offered.
+
 `/fleet/alerts`, `/api/fleet/alerts` and `/fleet/alerts.csv` accept an optional `?severity=` filter,
 `critical` (privacy, unreachable, disk) or `warn` (other alerts except the notice ones: upload, evicted,
 standby), which combines with `?store=`. `/fleet/alerts` keeps active filters in its CSV and JSON links.
