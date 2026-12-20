@@ -53,8 +53,8 @@ CONTROL = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]"
 )  # C0 controls and DEL bar tab/LF/CR, plus bidi overrides and isolates
 INVISIBLE = re.compile(
-    r"[\u061c\u200b-\u200f\ufeff\U000e0000-\U000e007f]"
-)  # bidi marks, zero-width and tag chars
+    r"[\u0080-\u009f\u061c\u200b-\u200f\ufeff\U000e0000-\U000e007f]"
+)  # C1 controls, bidi marks, zero-width and tag chars
 MAX_REVIEW_BODY = 64 * 1024  # a review is a few short JSON fields
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
 CLIP_RE = re.compile(r"^/clips/([0-9a-f]{32})\.mp4$")
