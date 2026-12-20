@@ -259,7 +259,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 data = p.read_bytes()
             except OSError:  # unreadable, or removed between the check and the read
                 return self._json(404, {"error": "clip not ready"})
-            rng = (self.headers.get("Range") or "").strip() or None  # trailing OWS is not part of the value
+            rng = (self.headers.get("Range") or "").strip(" \t") or None  # trailing OWS is not part of it
             if self.headers.get("If-Range") is not None:
                 rng = None  # no ETag or Last-Modified is sent, so no If-Range validator can match: send all
             if rng and rng[:6].lower() == "bytes=":  # range units are case-insensitive
@@ -334,9 +334,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return self._json(404, {"error": "not found"})
             if self.headers.get_all("Transfer-Encoding"):
                 return self._json(400, {"error": "Transfer-Encoding not supported"})
-            if len({v.strip() for v in self.headers.get_all("Content-Length", ["0"])}) > 1:
+            if len({v.strip(" \t") for v in self.headers.get_all("Content-Length", ["0"])}) > 1:
                 return self._json(400, {"error": "conflicting Content-Length"})
-            raw = self.headers.get("Content-Length", "0").strip()
+            raw = self.headers.get("Content-Length", "0").strip(" \t")
             if not (raw.isascii() and raw.isdigit()):
                 return self._json(400, {"error": "invalid Content-Length"})
             if len(raw.lstrip("0")) > 20:  # certainly over the body cap; int() fails past 4300 digits
