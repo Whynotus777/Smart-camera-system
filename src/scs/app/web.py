@@ -236,8 +236,11 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             n = int(raw)
             if n > MAX_REVIEW_BODY:
                 return self._json(413, {"error": f"review body over {MAX_REVIEW_BODY} bytes"})
+            raw_body = self.rfile.read(n)
+            if len(raw_body) < n:
+                return self._json(400, {"error": "incomplete body"})
             try:
-                body = json.loads(self.rfile.read(n) or b"{}")
+                body = json.loads(raw_body or b"{}")
                 decision = body["decision"]
                 if decision not in DECISIONS:
                     raise ValueError(decision)
