@@ -246,6 +246,11 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 decision = body["decision"]
                 if decision not in DECISIONS:
                     raise ValueError(decision)
+                if any(
+                    body.get(k) is not None and not isinstance(body[k], str)
+                    for k in ("reason", "reviewer", "request_id")
+                ):
+                    raise ValueError(body)
             except (ValueError, KeyError, json.JSONDecodeError):
                 return self._json(400, {"error": f"body must be JSON with decision in {DECISIONS}"})
             try:
