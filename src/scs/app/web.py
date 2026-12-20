@@ -253,7 +253,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def _clip(self, alert_id: str) -> None:
             p = clip_dir(app.workdir) / f"{alert_id}.mp4"
-            if not p.is_file():  # missing, or not a regular file such as a directory
+            if p.is_symlink() or not p.is_file():  # missing, a symlink, or not a regular file
                 return self._json(404, {"error": "clip not ready"})
             try:
                 data = p.read_bytes()
