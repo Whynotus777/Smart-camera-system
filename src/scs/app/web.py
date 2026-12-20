@@ -209,6 +209,13 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if not line:
                 self.close_connection = True
                 return
+            if not line.decode("latin-1").split():  # a line of only spaces or tabs is a bad request line
+                self.close_connection = True
+                self.raw_requestline = line  # not parsed yet by the stdlib
+                self.requestline = line.decode("latin-1").rstrip()
+                self.request_version = "HTTP/1.0"  # keep a status line on the error
+                self.send_error(HTTPStatus.BAD_REQUEST, "Bad request syntax")
+                return
             original = self.rfile
             self.rfile = _PrefixedReader(line, original)  # type: ignore[assignment]
             try:
