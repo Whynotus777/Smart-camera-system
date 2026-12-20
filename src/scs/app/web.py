@@ -221,6 +221,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             except OSError:  # unreadable, or removed between the check and the read
                 return self._json(404, {"error": "clip not ready"})
             rng = self.headers.get("Range")
+            if rng and rng[:6].lower() == "bytes=":  # range units are case-insensitive
+                rng = "bytes=" + rng[6:]
             if rng and (m := re.match(r"bytes=(?:(\d+)-(\d*)|-(\d+))$", rng)):
                 # Positions past any clip saturate at len(data); avoids int() failing past 4300 digits.
                 nums = []
