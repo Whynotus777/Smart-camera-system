@@ -40,6 +40,15 @@ from scs.app.store import DECISIONS, ReviewConflict, Store
 from scs.site.http_cache import etag_matches
 from scs.site.sec_headers import QuietServer, send_default_no_store, send_security_headers
 
+
+def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON object hook that rejects a repeated key, so the stored review matches the only value sent."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
 MAX_REVIEW_BODY = 64 * 1024  # a review is a few short JSON fields
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
 CLIP_RE = re.compile(r"^/clips/([0-9a-f]{32})\.mp4$")
@@ -244,7 +253,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if len(raw_body) < n:
                 return self._json(400, {"error": "incomplete body"})
             try:
-                body = json.loads(raw_body or b"{}")
+                body = json.loads(raw_body or b"{}", object_pairs_hook=unique_keys)
                 if not isinstance(body, dict):
                     raise ValueError(body)
                 decision = body["decision"]
