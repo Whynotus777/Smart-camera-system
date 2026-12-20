@@ -241,6 +241,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return self._json(400, {"error": "incomplete body"})
             try:
                 body = json.loads(raw_body or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError(body)
                 decision = body["decision"]
                 if decision not in DECISIONS:
                     raise ValueError(decision)

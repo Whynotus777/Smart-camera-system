@@ -72,3 +72,20 @@ def test_review_post_incomplete_body(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_review_post_non_object_body(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"source": "none.mp4"}))
+    clip_dir(tmp_path).mkdir(parents=True)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(tmp_path)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for sent in (b'["confirmed"]', b'"confirmed"', b"5", b"null", b"true"):
+            code, h, body = post(srv.server_port, str(len(sent)), sent)
+            assert code == 400 and "decision" in json.loads(body)["error"], sent
+            assert h["Content-Type"] == "application/json" and h["Cache-Control"] == "no-store"
+            assert (h["X-Content-Type-Options"], h["X-Frame-Options"], h["Referrer-Policy"]) == WANT
+        assert post(srv.server_port, str(len(BODY)), BODY)[0] == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
