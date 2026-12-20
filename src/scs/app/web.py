@@ -261,7 +261,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 # O_NOFOLLOW: a symlink swapped in after the check fails instead of being followed.
                 fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as f:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:  # hard links can expose outside files
                         return self._json(404, {"error": "clip not ready"})
                     data = f.read()
             except OSError:  # unreadable, a symlink, or removed between the check and the open
