@@ -40,6 +40,7 @@ from scs.app.store import DECISIONS, ReviewConflict, Store
 from scs.site.http_cache import etag_matches
 from scs.site.sec_headers import QuietServer, send_default_no_store, send_security_headers
 
+MAX_REVIEW_BODY = 64 * 1024  # a review is a few short JSON fields
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
 CLIP_RE = re.compile(r"^/clips/([0-9a-f]{32})\.mp4$")
 
@@ -229,8 +230,13 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             m = REVIEW_RE.match(self.path)
             if not m:
                 return self._json(404, {"error": "not found"})
+            raw = self.headers.get("Content-Length", "0").strip()
+            if not (raw.isascii() and raw.isdigit()):
+                return self._json(400, {"error": "invalid Content-Length"})
+            n = int(raw)
+            if n > MAX_REVIEW_BODY:
+                return self._json(413, {"error": f"review body over {MAX_REVIEW_BODY} bytes"})
             try:
-                n = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 decision = body["decision"]
                 if decision not in DECISIONS:
