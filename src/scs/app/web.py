@@ -205,9 +205,12 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return self._json(404, {"error": "clip not ready"})
             data = p.read_bytes()
             rng = self.headers.get("Range")
-            if rng and (m := re.match(r"bytes=(\d*)-(\d*)$", rng)):
-                start = int(m.group(1)) if m.group(1) else len(data) - int(m.group(2))
-                end = int(m.group(2)) if m.group(1) and m.group(2) else len(data) - 1
+            if rng and (m := re.match(r"bytes=(?:(\d+)-(\d*)|-(\d+))$", rng)):
+                if m.group(3) is not None:  # suffix range: the last N bytes
+                    start, end = max(len(data) - int(m.group(3)), 0), len(data) - 1
+                else:
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else len(data) - 1
                 if start >= len(data) or start > end:
                     return self._send(416, b"", "video/mp4", {"Content-Range": f"bytes */{len(data)}"})
                 end = min(end, len(data) - 1)
