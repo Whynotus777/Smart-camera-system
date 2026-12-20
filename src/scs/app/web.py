@@ -206,11 +206,16 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             data = p.read_bytes()
             rng = self.headers.get("Range")
             if rng and (m := re.match(r"bytes=(?:(\d+)-(\d*)|-(\d+))$", rng)):
+                # Positions past any clip saturate at len(data); avoids int() failing past 4300 digits.
+                nums = []
+                for g in m.groups():
+                    g = (g or "").lstrip("0")  # leading zeros count toward int()'s 4300-digit limit
+                    nums.append(len(data) if len(g) > 20 else int(g or 0))
                 if m.group(3) is not None:  # suffix range: the last N bytes
-                    start, end = max(len(data) - int(m.group(3)), 0), len(data) - 1
+                    start, end = max(len(data) - nums[2], 0), len(data) - 1
                 else:
-                    start = int(m.group(1))
-                    end = int(m.group(2)) if m.group(2) else len(data) - 1
+                    start = nums[0]
+                    end = nums[1] if m.group(2) else len(data) - 1
                 if start >= len(data) or start > end:
                     return self._send(416, b"", "video/mp4", {"Content-Range": f"bytes */{len(data)}"})
                 end = min(end, len(data) - 1)
@@ -255,7 +260,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             raw = self.headers.get("Content-Length", "0").strip()
             if not (raw.isascii() and raw.isdigit()):
                 return self._json(400, {"error": "invalid Content-Length"})
-            n = int(raw)
+            if len(raw.lstrip("0")) > 20:  # certainly over the body cap; int() fails past 4300 digits
+                return self._json(413, {"error": f"review body over {MAX_REVIEW_BODY} bytes"})
+            n = int(raw.lstrip("0") or "0")
             if n > MAX_REVIEW_BODY:
                 return self._json(413, {"error": f"review body over {MAX_REVIEW_BODY} bytes"})
             raw_body = self.rfile.read(n)
