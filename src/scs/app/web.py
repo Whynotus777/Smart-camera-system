@@ -52,6 +52,7 @@ def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 CONTROL = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]"
 )  # C0 controls and DEL bar tab/LF/CR, plus bidi overrides and isolates
+INVISIBLE = re.compile(r"[\u061c\u200b-\u200f\ufeff]")  # bidi marks and zero-width chars
 MAX_REVIEW_BODY = 64 * 1024  # a review is a few short JSON fields
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
 CLIP_RE = re.compile(r"^/clips/([0-9a-f]{32})\.mp4$")
@@ -273,6 +274,11 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 if any(
                     isinstance(body.get(k), str) and CONTROL.search(body[k])
                     for k in ("reason", "reviewer", "request_id")
+                ):
+                    raise ValueError(body)
+                if any(
+                    isinstance(body.get(k), str) and INVISIBLE.search(body[k])
+                    for k in ("reviewer", "request_id")
                 ):
                     raise ValueError(body)
             except (ValueError, KeyError, json.JSONDecodeError, UnicodeEncodeError):
