@@ -309,6 +309,22 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 if data and self.command != "HEAD":
                     self.wfile.write(data)
                 return
+            target = getattr(self, "path", None)
+            if target is None:  # request line rejected before the path was stored
+                words = getattr(self, "raw_requestline", b"").decode("latin-1").split()
+                target = words[1] if len(words) >= 2 else ""
+                if "://" in target[:8]:
+                    target = "/" + target.split("://", 1)[1].partition("/")[2]
+            if target.split("?", 1)[0].startswith("/api/"):  # /api/ errors are JSON, parser errors included
+                data = json.dumps({"error": message or HTTPStatus(code).phrase}).encode()
+                self.send_response(code, message)
+                self.send_header("Connection", "close")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+                return
             super().send_error(code, message, explain)
 
         def do_POST(self) -> None:  # noqa: N802
