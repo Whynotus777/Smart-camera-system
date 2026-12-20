@@ -24,7 +24,9 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import os
 import re
+import stat
 import threading
 import uuid
 from http import HTTPStatus
@@ -256,8 +258,13 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if p.is_symlink() or not p.is_file():  # missing, a symlink, or not a regular file
                 return self._json(404, {"error": "clip not ready"})
             try:
-                data = p.read_bytes()
-            except OSError:  # unreadable, or removed between the check and the read
+                # O_NOFOLLOW: a symlink swapped in after the check fails instead of being followed.
+                fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as f:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        return self._json(404, {"error": "clip not ready"})
+                    data = f.read()
+            except OSError:  # unreadable, a symlink, or removed between the check and the open
                 return self._json(404, {"error": "clip not ready"})
             rng = (self.headers.get("Range") or "").strip(" \t") or None  # trailing OWS is not part of it
             if self.headers.get("If-Range") is not None:
