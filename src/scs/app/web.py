@@ -49,6 +49,7 @@ def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # C0 controls and DEL, bar tab/LF/CR
 MAX_REVIEW_BODY = 64 * 1024  # a review is a few short JSON fields
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
 CLIP_RE = re.compile(r"^/clips/([0-9a-f]{32})\.mp4$")
@@ -267,6 +268,11 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 for k in ("reason", "reviewer", "request_id"):
                     if isinstance(body.get(k), str):
                         body[k].encode()  # a lone surrogate cannot be stored or sent back as UTF-8
+                if any(
+                    isinstance(body.get(k), str) and CONTROL.search(body[k])
+                    for k in ("reason", "reviewer", "request_id")
+                ):
+                    raise ValueError(body)
             except (ValueError, KeyError, json.JSONDecodeError, UnicodeEncodeError):
                 return self._json(400, {"error": f"body must be JSON with decision in {DECISIONS}"})
             try:
