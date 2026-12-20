@@ -203,7 +203,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             p = clip_dir(app.workdir) / f"{alert_id}.mp4"
             if not p.is_file():  # missing, or not a regular file such as a directory
                 return self._json(404, {"error": "clip not ready"})
-            data = p.read_bytes()
+            try:
+                data = p.read_bytes()
+            except OSError:  # unreadable, or removed between the check and the read
+                return self._json(404, {"error": "clip not ready"})
             rng = self.headers.get("Range")
             if rng and (m := re.match(r"bytes=(?:(\d+)-(\d*)|-(\d+))$", rng)):
                 # Positions past any clip saturate at len(data); avoids int() failing past 4300 digits.
