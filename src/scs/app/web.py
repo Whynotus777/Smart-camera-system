@@ -189,8 +189,11 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             """Accept absolute-form targets (GET http://host/path), routing them like origin-form."""
             if not super().parse_request():
                 return False
-            if self.path.startswith(("http://", "https://")):
-                parts = urlsplit(self.path)
+            if self.path[:7].lower() == "http://" or self.path[:8].lower() == "https://":
+                try:
+                    parts = urlsplit(self.path)
+                except ValueError:  # malformed authority, e.g. an unclosed IPv6 bracket: route as-is, 404
+                    return True
                 self.path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             return True
 
