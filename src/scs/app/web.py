@@ -146,6 +146,23 @@ if (!document.querySelector('input')) setTimeout(() => location.reload(), 5000);
 </script></body></html>"""
 
 
+class _PrefixedReader:
+    """Puts one already-read line back in front of the request stream."""
+
+    def __init__(self, first: bytes, rest: Any) -> None:
+        self._first: bytes | None = first
+        self._rest = rest
+
+    def readline(self, limit: int = -1) -> bytes:
+        if self._first is not None:
+            first, self._first = self._first, None
+            return first
+        return self._rest.readline(limit)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._rest, name)
+
+
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     class Handler(QuietServer, BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet by default
@@ -184,6 +201,20 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def _json(self, code: int, obj: Any, cache: str = "no-store") -> None:
             self._send(code, json.dumps(obj).encode(), "application/json", cache=cache)
+
+        def handle_one_request(self) -> None:
+            """Skip empty lines before the request line, as RFC 9112 2.2 asks servers to."""
+            while (line := self.rfile.readline(65537)) in (b"\r\n", b"\n"):
+                pass
+            if not line:
+                self.close_connection = True
+                return
+            original = self.rfile
+            self.rfile = _PrefixedReader(line, original)  # type: ignore[assignment]
+            try:
+                super().handle_one_request()
+            finally:
+                self.rfile = original
 
         def parse_request(self) -> bool:  # noqa: N802
             """Accept absolute-form targets (GET http://host/path), routing them like origin-form."""
