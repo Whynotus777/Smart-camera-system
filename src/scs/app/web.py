@@ -285,6 +285,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
             """A 501 for an unimplemented method (PUT, DELETE, PATCH) also names the implemented ones."""
+            raw = getattr(self, "raw_requestline", b"")
+            if self.request_version == "HTTP/0.9" and len(raw.split()) != 2:
+                # Parse failed before the version was read; still send a status line, unlike real HTTP/0.9.
+                self.request_version = "HTTP/1.0"
             if code == 501:
                 self.send_response(501)
                 self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
