@@ -1397,11 +1397,10 @@ def make_handler(
             if path not in six and not store_alerts and not store_csv:
                 self.send_error(501, f"Unsupported method ({self.command!r})")
                 return
-            api = path.startswith("/api/")
-            data = json.dumps({"error": "method not allowed"}).encode() if api else b"method not allowed\n"
+            data = json.dumps({"error": "method not allowed"}).encode()
             self.send_response(405)
             self.send_header("Allow", "GET, HEAD, OPTIONS")
-            self.send_header("Content-Type", "application/json" if api else "text/plain; charset=utf-8")
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()

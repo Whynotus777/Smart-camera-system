@@ -52,8 +52,10 @@ def test_fleet_api_json_errors(view, tmp_path):
         json_error(base, "/api/nope", method, 501)
     code, h, body = fetch(base, "/nope")
     assert code == 404 and h.get("Content-Type", "").startswith("text/html") and body.startswith(b"<!DOCTYPE")
-    code, h, body = fetch(base, "/fleet/stores.csv", "POST")
-    assert code == 405 and body == b"method not allowed\n"
+    for path in ("/fleet/stores.csv", "/fleet/alerts.csv", "/fleet/stores/a/alerts.csv"):
+        json_error(base, path, "POST", 405)
+        code, h, _ = fetch(base, path, "DELETE")
+        assert code == 405 and h.get("Allow") == "GET, HEAD, OPTIONS", path
 
 
 def test_status_api_json_errors(cfg: StoreConfig):
