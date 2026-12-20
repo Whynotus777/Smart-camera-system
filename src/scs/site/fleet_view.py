@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlspli
 from scs.site import fleet_summary
 from scs.site.fleet import FleetConfig, http_json
 from scs.site.http_cache import etag_matches, fleet_etag_basis, fleet_html_etag_basis, fleet_probe_etag_basis
-from scs.site.sec_headers import send_default_no_store, send_security_headers
+from scs.site.sec_headers import QuietServer, send_default_no_store, send_security_headers
 
 COLOURS = {"ok": "#1a7f37", "warn": "#9a6700", "critical": "#cf222e", "unreachable": "#cf222e"}
 
@@ -1059,7 +1059,7 @@ def store_alerts_html(d: dict[str, Any]) -> str:
 def make_handler(
     cfg: FleetConfig, snap: Path | None = None, stale_after_s: float | None = None
 ) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietServer, BaseHTTPRequestHandler):
         head_only = False
 
         def do_HEAD(self) -> None:  # noqa: N802 (http.server API)

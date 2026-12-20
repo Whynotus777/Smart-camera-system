@@ -38,7 +38,7 @@ from scs.app.labels import export_labels
 from scs.app.roles import clip_dir, db_path, log, role_lock
 from scs.app.store import DECISIONS, ReviewConflict, Store
 from scs.site.http_cache import etag_matches
-from scs.site.sec_headers import send_default_no_store, send_security_headers
+from scs.site.sec_headers import QuietServer, send_default_no_store, send_security_headers
 
 REVIEW_RE = re.compile(r"^/api/alerts/([0-9a-f]{32})/review$")
 CLIP_RE = re.compile(r"^/clips/([0-9a-f]{32})\.mp4$")
@@ -130,9 +130,7 @@ if (!document.querySelector('input')) setTimeout(() => location.reload(), 5000);
 
 
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "scs-review/m1"
-
+    class Handler(QuietServer, BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet by default
             pass
 

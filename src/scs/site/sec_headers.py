@@ -10,6 +10,16 @@ SECURITY_HEADERS = (
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
 )
+SERVER_NAME = "scs"
+
+
+class QuietServer:
+    """Mixin: the Server header names only scs, not the Python or BaseHTTP version."""
+
+    server_version = SERVER_NAME
+
+    def version_string(self) -> str:
+        return SERVER_NAME
 
 
 def send_security_headers(handler: BaseHTTPRequestHandler) -> None:

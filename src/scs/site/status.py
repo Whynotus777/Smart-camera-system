@@ -36,7 +36,7 @@ from scs.site.hwvideo import read_state
 from scs.site.quarantine import stats as quarantine_stats
 from scs.site.recorder import newest_age
 from scs.site.retention import LEDGER
-from scs.site.sec_headers import send_default_no_store, send_security_headers
+from scs.site.sec_headers import QuietServer, send_default_no_store, send_security_headers
 from scs.site.standby import read_state as read_standby
 
 STALE_S = 30.0  # a camera whose newest segment or decoded frame is older than this is down
@@ -289,7 +289,7 @@ def semantic(v: Any) -> Any:
 def make_handler(
     cfg: StoreConfig, clock: clocks.Poller | None = None, camconf: clocks.Poller | None = None
 ) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(QuietServer, BaseHTTPRequestHandler):
         head_only = False
 
         def do_HEAD(self) -> None:  # noqa: N802 (http.server API)
