@@ -201,7 +201,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def _clip(self, alert_id: str) -> None:
             p = clip_dir(app.workdir) / f"{alert_id}.mp4"
-            if not p.exists():
+            if not p.is_file():  # missing, or not a regular file such as a directory
                 return self._json(404, {"error": "clip not ready"})
             data = p.read_bytes()
             rng = self.headers.get("Range")
