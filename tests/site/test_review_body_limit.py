@@ -279,3 +279,57 @@ def test_review_post_duplicate_json_keys(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_review_post_lone_surrogate_rejected(tmp_path):
+    import sqlite3
+
+    from scs.app.roles import db_path
+    from scs.app.store import Store
+    from scs.contracts import Alert
+
+    (tmp_path / "config.json").write_text(json.dumps({"source": "none.mp4"}))
+    clip_dir(tmp_path).mkdir(parents=True)
+    ids = [f"{i:032x}" for i in range(1, 6)]
+    st = Store(db_path(tmp_path))
+    with st.tx() as c:
+        for i, aid in enumerate(ids):
+            a = Alert(
+                alert_id=aid, site_id="s", ts_open=1.0, camera_ids=["cam01"], score=0.5, reason_codes=["x"]
+            )
+            c.execute("INSERT INTO events VALUES (?,?,?,?,?)", (f"e{i}", "cam01", 1.0, "{}", 1.0))
+            c.execute(
+                "INSERT INTO alerts VALUES (?,?,?,?,?,?)",
+                (aid, f"e{i}", "cam01", 1.0, a.model_dump_json(), 1.0),
+            )
+    st._db.close()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(tmp_path)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def send(aid, body):
+        head = f"POST /api/alerts/{aid}/review HTTP/1.0\r\nContent-Length: {len(body)}\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", srv.server_port), timeout=5) as c:
+            c.sendall(head.encode() + body)
+            out = b""
+            while d := c.recv(65536):
+                out += d
+        head, _, resp = out.partition(b"\r\n\r\n")
+        return int(head.split()[1]), head, resp
+
+    try:
+        bad = [
+            b'{"decision": "confirmed", "reason": "\\ud800"}',
+            b'{"decision": "confirmed", "reviewer": "\\udfff"}',
+            b'{"decision": "confirmed", "request_id": "\\ud800"}',
+        ]
+        for aid, body in zip(ids, bad, strict=False):
+            code, head, resp = send(aid, body)
+            assert code == 400 and "decision" in json.loads(resp)["error"], body
+            assert b"Content-Type: application/json" in head and b"Cache-Control: no-store" in head
+        db = sqlite3.connect(db_path(tmp_path))
+        assert db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0] == 0
+        code, _, resp = send(ids[3], b'{"decision": "confirmed", "reason": "\\ud83d\\ude00"}')
+        assert code == 200 and json.loads(resp)["review"]["reason"] == "\U0001f600"
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -264,7 +264,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     for k in ("reason", "reviewer", "request_id")
                 ):
                     raise ValueError(body)
-            except (ValueError, KeyError, json.JSONDecodeError):
+                for k in ("reason", "reviewer", "request_id"):
+                    if isinstance(body.get(k), str):
+                        body[k].encode()  # a lone surrogate cannot be stored or sent back as UTF-8
+            except (ValueError, KeyError, json.JSONDecodeError, UnicodeEncodeError):
                 return self._json(400, {"error": f"body must be JSON with decision in {DECISIONS}"})
             try:
                 with app.lock:
