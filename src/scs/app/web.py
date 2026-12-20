@@ -293,7 +293,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     for k in ("reviewer", "request_id")
                 ):
                     raise ValueError(body)
-            except (ValueError, KeyError, json.JSONDecodeError, UnicodeEncodeError):
+            except (ValueError, KeyError, json.JSONDecodeError, UnicodeEncodeError, RecursionError):
                 return self._json(400, {"error": f"body must be JSON with decision in {DECISIONS}"})
             try:
                 with app.lock:
