@@ -31,6 +31,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from scs.app import config as cfgmod
 from scs.app.crash import crashpoint
@@ -183,6 +184,15 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def _json(self, code: int, obj: Any, cache: str = "no-store") -> None:
             self._send(code, json.dumps(obj).encode(), "application/json", cache=cache)
+
+        def parse_request(self) -> bool:  # noqa: N802
+            """Accept absolute-form targets (GET http://host/path), routing them like origin-form."""
+            if not super().parse_request():
+                return False
+            if self.path.startswith(("http://", "https://")):
+                parts = urlsplit(self.path)
+                self.path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            return True
 
         def do_HEAD(self) -> None:  # noqa: N802
             self.do_GET()
