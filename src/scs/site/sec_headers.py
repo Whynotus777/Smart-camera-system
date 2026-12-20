@@ -17,6 +17,7 @@ class QuietServer:
     """Mixin: the Server header names only scs, not the Python or BaseHTTP version."""
 
     server_version = SERVER_NAME
+    timeout: float | None = 30.0  # stall limit per client socket, in seconds
 
     def version_string(self) -> str:
         return SERVER_NAME
