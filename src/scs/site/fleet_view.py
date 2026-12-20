@@ -12,6 +12,7 @@ import json
 import threading
 import time
 from datetime import datetime, timezone
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -1396,10 +1397,11 @@ def make_handler(
             if path not in six and not store_alerts and not store_csv:
                 self.send_error(501, f"Unsupported method ({self.command!r})")
                 return
-            data = b"method not allowed\n"
+            api = path.startswith("/api/")
+            data = json.dumps({"error": "method not allowed"}).encode() if api else b"method not allowed\n"
             self.send_response(405)
             self.send_header("Allow", "GET, HEAD, OPTIONS")
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Type", "application/json" if api else "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -1407,6 +1409,19 @@ def make_handler(
                 self.wfile.write(data)
 
         do_POST = do_PUT = do_DELETE = do_PATCH = method_not_allowed
+
+        def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+            """Unknown /api/ routes and unsupported methods there answer JSON, not the HTML error page."""
+            if not self.path.split("?", 1)[0].startswith("/api/"):
+                super().send_error(code, message, explain)
+                return
+            data = json.dumps({"error": HTTPStatus(code).phrase}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
         def end_headers(self) -> None:
             """Every response carries X-Content-Type-Options: nosniff so browsers never MIME-sniff it."""

@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -344,6 +345,19 @@ def make_handler(
             self.end_headers()
 
         do_POST = do_PUT = do_DELETE = do_PATCH = _not_allowed
+
+        def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+            """Unknown /api/ routes answer a JSON error, not the HTML error page."""
+            if not self.path.split("?", 1)[0].startswith("/api/"):
+                super().send_error(code, message, explain)
+                return
+            data = json.dumps({"error": HTTPStatus(code).phrase}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
         def end_headers(self) -> None:
             """Every response carries nosniff, X-Frame-Options: DENY and Referrer-Policy: no-referrer."""

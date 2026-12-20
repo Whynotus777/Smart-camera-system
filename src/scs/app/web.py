@@ -217,9 +217,13 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             if code == 501:
                 self.send_response(501)
                 self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
-                self.send_header("Content-Type", "text/html;charset=utf-8")
-                self.send_header("Content-Length", "0")
+                api = self.path.split("?", 1)[0].startswith("/api/")
+                data = b'{"error": "unsupported method"}' if api else b""
+                self.send_header("Content-Type", "application/json" if api else "text/html;charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                if data and self.command != "HEAD":
+                    self.wfile.write(data)
                 return
             super().send_error(code, message, explain)
 
