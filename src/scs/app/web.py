@@ -220,7 +220,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 data = p.read_bytes()
             except OSError:  # unreadable, or removed between the check and the read
                 return self._json(404, {"error": "clip not ready"})
-            rng = self.headers.get("Range")
+            rng = (self.headers.get("Range") or "").strip() or None  # trailing OWS is not part of the value
             if rng and rng[:6].lower() == "bytes=":  # range units are case-insensitive
                 rng = "bytes=" + rng[6:]
             if rng and (m := re.match(r"bytes=(?:(\d+)-(\d*)|-(\d+))$", rng)):
