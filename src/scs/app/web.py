@@ -230,6 +230,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             m = REVIEW_RE.match(self.path)
             if not m:
                 return self._json(404, {"error": "not found"})
+            if len({v.strip() for v in self.headers.get_all("Content-Length", ["0"])}) > 1:
+                return self._json(400, {"error": "conflicting Content-Length"})
             raw = self.headers.get("Content-Length", "0").strip()
             if not (raw.isascii() and raw.isdigit()):
                 return self._json(400, {"error": "invalid Content-Length"})

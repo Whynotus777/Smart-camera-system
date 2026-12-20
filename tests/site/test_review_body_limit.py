@@ -160,3 +160,32 @@ def test_review_post_non_string_fields(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_review_post_duplicate_content_length(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"source": "none.mp4"}))
+    clip_dir(tmp_path).mkdir(parents=True)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(tmp_path)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    n = len(BODY)
+
+    def send(lengths):
+        head = f"POST {PATH} HTTP/1.0\r\n" + "".join(f"Content-Length: {v}\r\n" for v in lengths)
+        with socket.create_connection(("127.0.0.1", srv.server_port), timeout=5) as c:
+            c.sendall(head.encode() + b"\r\n" + BODY)
+            out = b""
+            while d := c.recv(65536):
+                out += d
+        head, _, resp = out.partition(b"\r\n\r\n")
+        return int(head.split()[1]), head, resp
+
+    try:
+        for lengths in ([n, 3], [3, n], [n, n + 1, n]):
+            code, head, resp = send(lengths)
+            assert (code, json.loads(resp)) == (400, {"error": "conflicting Content-Length"}), lengths
+            assert b"Content-Type: application/json" in head and b"Cache-Control: no-store" in head
+        assert send([n, n])[0] == 404  # identical duplicates agree, handled as before
+        assert send([n])[0] == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
