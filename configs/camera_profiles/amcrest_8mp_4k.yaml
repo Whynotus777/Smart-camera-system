@@ -1,0 +1,12 @@
+# Amcrest 4K (8MP) PoE turret/dome class, e.g. IP8M-2496E / IP8M-T2599E. Planning profile for Store Zero.
+# verification: approximation — typical datasheet-class numbers; promote after scs-site health on the real unit.
+id: amcrest_8mp_4k
+vendor: Amcrest
+model: "4K 8MP PoE (IP8M-2496E class, exact model TBD)"
+main_stream: {width: 3840, height: 2160, fps: 15, codec: h265, bitrate_kbps: 6144}
+sub_stream: {width: 704, height: 480, fps: 15, codec: h264, bitrate_kbps: 512}
+hfov_deg: 105
+lens: rectilinear
+ir_night_mode: true
+verification: approximation
+notes: "RTSP: rtsp://<user>:<pw>@<ip>:554/cam/realmonitor?channel=1&subtype=0 (sub: subtype=1). ONVIF port 80. Set main to 15 fps, H.265, CBR, I-frame interval = fps."

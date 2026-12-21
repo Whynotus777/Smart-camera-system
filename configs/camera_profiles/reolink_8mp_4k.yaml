@@ -1,0 +1,12 @@
+# Reolink 4K (8MP) PoE bullet/dome class, e.g. RLC-810A / RLC-820A. Planning profile for Store Zero.
+# verification: approximation — typical datasheet-class numbers; promote after scs-site health on the real unit.
+id: reolink_8mp_4k
+vendor: Reolink
+model: "4K 8MP PoE (RLC-810A/820A class, exact model TBD)"
+main_stream: {width: 3840, height: 2160, fps: 15, codec: h265, bitrate_kbps: 6144}
+sub_stream: {width: 640, height: 360, fps: 15, codec: h264, bitrate_kbps: 512}
+hfov_deg: 87
+lens: rectilinear
+ir_night_mode: true
+verification: approximation
+notes: "RTSP: rtsp://<user>:<pw>@<ip>:554/h265Preview_01_main (sub: /h264Preview_01_sub). ONVIF port 8000. Set main to 15 fps, H.265, fixed bitrate, I-frame interval 1 s (=fps) in the camera UI."

@@ -96,7 +96,8 @@ class FileSource(StreamSource):
     """A video file (H.264/H.265 in MP4/MKV/TS). `realtime=True` paces to the file's timestamps.
 
     `loop=True` restarts at EOF within the same epoch (frame identity keeps counting);
-    without loop the source ends after one pass. Errors and stalls (e.g. a slow decoder
+    without loop the source ends after one pass. An error before the first frame of a pass ends it (a missing
+    decoder never recovers); later errors and stalls (e.g. a slow decoder
     start) reopen the file as a new epoch, like a camera reconnect.
 
     `source_ts` is the recording's own timeline: `origin_ts` (default: wall clock when the
@@ -117,7 +118,7 @@ class FileSource(StreamSource):
             camera_id or self.path.stem,
             lambda: _session(str(self.path), rtsp=False, backend=backend, decode=decode, realtime=realtime,
                              loop=loop),
-            output=output, queue_size=queue_size, reconnect=True, end_on_eos=True,
+            output=output, queue_size=queue_size, reconnect=True, end_on_eos=True, end_on_open_error=True,
             stall_timeout_s=stall_timeout_s, bus=bus, tap=tap,
             media_origin=origin_ts if origin_ts is not None else "open")
 

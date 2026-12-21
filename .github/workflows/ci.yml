@@ -6,16 +6,75 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {python: ["3.11", "3.10"]}  # 3.10: the Jetson image's runtime
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.11"}
-      - run: pip install -e ".[dev]"
-      - run: ruff check src tests
-      - run: mypy src/scs/contracts.py src/scs/bus.py src/scs/geometry.py src/scs/*/base.py
-      - run: pytest -m "not gpu and not data and not slow"
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install ${{ matrix.python }}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg zstd  # real video for recorder/clip tests; zstd unpacks MinIO
+      - run: uv sync --frozen --python ${{ matrix.python }} --extra dev --extra perception --extra upload --extra person  # exact versions from uv.lock
+      - run: uv run --frozen --python ${{ matrix.python }} ruff check src tests scripts/soak_store.py
+      - run: uv run --frozen --python ${{ matrix.python }} mypy src/scs/contracts.py src/scs/bus.py src/scs/geometry.py src/scs/*/base.py src/scs/site
+      - uses: actions/cache@v4  # Open Images face-recall set for the blur gate, fetched by script, not committed
+        with:
+          path: data/face_eval
+          key: face-eval-${{ hashFiles('src/scs/site/blur_eval.py') }}
+      - run: uv run --frozen --python ${{ matrix.python }} python -m scs.site.blur_eval fetch
+      - uses: actions/cache@v4  # AVA ActiveSpeaker clips for the video blur gate, cut by script, not committed
+        with:
+          path: data/face_video
+          key: face-video-${{ hashFiles('src/scs/site/blur_video_eval.py') }}
+      - run: uv run --frozen --python ${{ matrix.python }} python -m scs.site.blur_video_eval fetch
+      - uses: actions/cache@v4  # the pinned D-FINE-S person model the clip blur needs (41 MB), keyed on its pinned hash
+        with:
+          path: models/dfine-s
+          key: person-model-${{ hashFiles('src/scs/site/blur_people.py') }}
+      - run: uv run --frozen --python ${{ matrix.python }} python -m scs.site fetch-models  # YuNet and D-FINE-S weights, sha256 pinned
+      - run: uv run --frozen --python ${{ matrix.python }} pytest -m "not gpu and not data and not slow"
+        env: {SCS_REQUIRE_FACE_EVAL: "1"}  # a missing eval set fails the blur gate instead of skipping it
+      - uses: actions/cache@v4  # pinned mediamtx + MinIO for the soak, sha256 checked on fetch
+        with:
+          path: data/soak-bin
+          key: soak-bin-${{ hashFiles('scripts/soak_store.py') }}
+      - run: uv run --frozen --python ${{ matrix.python }} python scripts/soak_store.py fetch-bins --dir data/soak-bin
+      - run: uv run --frozen --python ${{ matrix.python }} python scripts/soak_store.py run --bins data/soak-bin --out data/soak --smoke  # RTSP -> blur -> S3, re-scored
+      - name: Prometheus rules (promtool check + unit tests, sha256-pinned release)
+        if: matrix.python == '3.11'
+        run: |
+          cd /tmp && curl -sSfL -o prom.tgz https://github.com/prometheus/prometheus/releases/download/v3.1.0/prometheus-3.1.0.linux-amd64.tar.gz
+          echo "9a9d1e115d1745826b13aec3f1409780b9fcf1d4206746cb4faee46ca5add70c  prom.tgz" | sha256sum -c -
+          tar xzf prom.tgz && P=/tmp/prometheus-3.1.0.linux-amd64/promtool
+          cd "$GITHUB_WORKSPACE/deploy/store/alerts" && $P check rules store-zero.rules.yml && $P test rules store-zero.test.yml
+      - name: Grafana dashboard import (digest-pinned container, API import must succeed)
+        if: matrix.python == '3.11'
+        run: deploy/store/ci_grafana.sh
       - name: secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  torch-cpu:  # the tests that need torch (pose crops, detector ONNX-vs-torch parity) and the benchmark dry run, on CPU torch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.11 && uv pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -e ".[dev,perception]" torch transformers onnx onnxruntime
+      - uses: actions/cache@v4  # the pinned HF weights
+        with:
+          path: ~/.cache/huggingface
+          key: hf-dfine-${{ hashFiles('src/scs/perception/detect_dfine.py') }}
+      - run: uv run --no-sync pytest -m "not gpu" tests/perception -s
+      - run: bash -n scripts/*.sh deploy/store/*.sh  # the shell entry points at least parse
+      - run: uv run --no-sync scripts/gpu_bench.sh --dry-run --out gpu_bench.json && cat gpu_bench.json  # CPU dry run of the one-command GPU benchmark
+
+  fleet:  # central-box fleet stack: install.sh --dry-run, then docker-compose.fleet.yml against a mock store
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --python 3.11  # install.sh --dry-run runs fleet-preflight from the repo venv
+      - run: deploy/fleet/ci_fleet.sh

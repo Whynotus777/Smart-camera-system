@@ -17,7 +17,7 @@ import json
 import platform
 import shutil
 import subprocess
-from datetime import UTC, datetime
+from datetime import datetime, timezone  # timezone.utc: datetime.UTC needs Python 3.11
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ def environment() -> dict[str, Any]:
         "python": platform.python_version(),
         "numpy": np.__version__,
         "platform": platform.platform(),
-        "time_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+        "time_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),  # noqa: UP017
     }
     smi = shutil.which("nvidia-smi")
     if smi:

@@ -16,7 +16,7 @@ import argparse
 import json
 from pathlib import Path
 
-from scs.perception.detect_trt import BatchProfile
+from scs.perception.detect_trt import BatchProfile, sha256
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -27,8 +27,20 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--max-batch", type=int, default=16)
     ap.add_argument("--opt-batch", type=int, default=8)
+    ap.add_argument("--onnx-only", action="store_true", help="dfine: write the ONNX and stop (CPU is enough)")
     a = ap.parse_args(argv)
     profile = BatchProfile(min_batch=1, opt_batch=a.opt_batch, max_batch=a.max_batch)
+    if a.onnx_only and a.detector == "dfine":
+        from scs.perception.detect_dfine import HF_ID, HF_REVISION, export_dfine_onnx
+
+        onnx, fixed = export_dfine_onnx(
+            a.weights or HF_ID,
+            a.out or Path("models/dfine-s"),
+            a.revision or (None if a.weights else HF_REVISION),
+            profile,
+        )
+        print(json.dumps({"onnx": str(onnx), "sha256": sha256(onnx), "fp16_sentinel_fixes": fixed}))
+        return
     if a.detector == "dfine":
         from scs.perception.detect_dfine import HF_ID, HF_REVISION, export_dfine
 

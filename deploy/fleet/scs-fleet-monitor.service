@@ -1,0 +1,25 @@
+# Central-box fleet monitor: polls every store in /etc/scs/fleet.yaml and writes its summary snapshot
+# for the dashboard; restarts on failure and can write only its own state directory.
+[Unit]
+Description=SCS central fleet monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=scs
+WorkingDirectory=/opt/scs
+Environment=TZ=UTC PYTHONUNBUFFERED=1
+ExecStartPre=/opt/scs/.venv/bin/python -m scs.site fleet-preflight /etc/scs/fleet.yaml
+ExecStart=/opt/scs/.venv/bin/python -m scs.site fleet /etc/scs/fleet.yaml --summary-out /var/lib/scs-fleet/summary.json
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/scs-fleet
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,60 @@
+# Prometheus alerting rules for the central fleet dashboard's /metrics gauges (src/scs/site/fleet_metrics.py).
+# Load under rule_files in the Prometheus config that scrapes the dashboard on 127.0.0.1 port 8090.
+groups:
+  - name: scs-fleet
+    rules:
+      - alert: ScsFleetSnapshotMissing
+        expr: scs_fleet_snapshot_present == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Fleet monitor snapshot is missing or unreadable
+
+      - alert: ScsFleetSnapshotStale
+        expr: scs_fleet_snapshot_stale == 1 and scs_fleet_snapshot_present == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Fleet monitor snapshot is stale; the monitor may have stopped
+
+      - alert: ScsStoreDown
+        expr: scs_store_up == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Store {{ $labels.store }} is not reporting
+
+      - alert: ScsStorePrivacyBreach
+        expr: scs_store_privacy_ok == 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: Store {{ $labels.store }} reports a privacy breach (privacy_ok false)
+
+      - alert: ScsStoreQueueHigh
+        expr: scs_store_queue_cap_share >= 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Store {{ $labels.store }} labelling queue is at least 80% of its cap
+
+      - alert: ScsStoreQueueBacklogOld
+        expr: scs_store_oldest_open_age_seconds > 3600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Store {{ $labels.store }} has a labelling candidate open for over an hour
+
+      - alert: ScsStoreActiveAlerts
+        expr: scs_store_active_alerts > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Store {{ $labels.store }} has active fleet monitor alerts

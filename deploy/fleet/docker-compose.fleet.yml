@@ -1,0 +1,34 @@
+# Central-box fleet stack: the monitor writes /var/lib/scs-fleet/summary.json and the dashboard serves it
+# read-only on 127.0.0.1:8090. Fleet config comes from the host; no store URLs or secrets live here.
+# Run from the repo root: docker compose -f deploy/fleet/docker-compose.fleet.yml up -d
+x-fleet: &fleet
+  image: scs-site:${SCS_TAG:-latest}
+  build:
+    context: ../..
+    dockerfile: deploy/store/Dockerfile
+    args: {BASE: "${SCS_BASE:-nvcr.io/nvidia/pytorch:25.03-py3}", ENGINE_DEPS: "${SCS_ENGINE_DEPS-transformers onnx onnxruntime}"}
+  restart: on-failure
+  volumes: ["../../configs:/opt/scs/configs:ro"]
+  logging: {driver: local, options: {max-size: 20m, max-file: "5"}}
+  security_opt: [no-new-privileges:true]
+
+services:
+  fleet-monitor:
+    <<: *fleet
+    command: [fleet, /opt/scs/configs/fleet.yaml, --summary-out, /var/lib/scs-fleet/summary.json]
+    volumes: ["../../configs:/opt/scs/configs:ro", "fleet-state:/var/lib/scs-fleet"]
+  fleet-dashboard:
+    <<: *fleet
+    command: [fleet-serve, /opt/scs/configs/fleet.yaml, --snapshot, /var/lib/scs-fleet/summary.json,
+              --host, 127.0.0.1, --port, "8090"]
+    network_mode: host
+    depends_on: [fleet-monitor]
+    healthcheck:  # unhealthy when the monitor's snapshot is missing or stale (/healthz answers 503)
+      test: [CMD, python, -c, "import socket, sys; s = socket.create_connection(('127.0.0.1', 8090), 3); s.sendall(b'GET /healthz HTTP/1.0\\r\\n\\r\\n'); sys.exit(b' 200 ' not in s.recv(64))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes: ["../../configs:/opt/scs/configs:ro", "fleet-state:/var/lib/scs-fleet:ro"]
+
+volumes:
+  fleet-state:
